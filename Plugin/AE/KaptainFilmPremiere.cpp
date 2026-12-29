@@ -25,26 +25,10 @@ struct PF_TransitionSuite;
 #define getprogname() "linux-syntax-check"
 #endif
 
-// Every message goes to the macOS log AND to a plain text file (/tmp/kaptainsfilmlook_log.txt), so a missing log line can be told apart from a missing call.
-static void kf_flog(const char* fmt, ...)
-{
-    FILE* f = std::fopen("/tmp/kaptainsfilmlook_log.txt", "a");
-    if (!f) return;
-    char buf[512]; va_list ap; va_start(ap, fmt); std::vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
-    std::fprintf(f, "%ld [%s %d] %s\n", (long)std::time(nullptr), getprogname(), (int)getpid(), buf);
-    std::fclose(f);
-}
-#if defined(__APPLE__)
+// Use unified logging only. Never write parameter values or file paths to disk.
 #include <os/log.h>
-#define KF_PLOG(...) do { os_log(OS_LOG_DEFAULT, __VA_ARGS__); kf_flog(__VA_ARGS__); } while (0)
-#define KF_PLOG_TEXT(t) do { os_log(OS_LOG_DEFAULT, "%{public}s", t); kf_flog("%s", t); } while (0)
-#else
-#define KF_PLOG(...) ((void)0)
-#define KF_PLOG_TEXT(t) ((void)0)
-#endif
-
-// Runs the moment the binary is loaded into a process (Premiere, After Effects, or anything that scans plug-ins).
-__attribute__((constructor)) static void kf_loaded() { KF_PLOG("KaptainsFilmLook Premiere: plug-in binary loaded (build 18)"); }
+#define KF_PLOG(...) os_log(OS_LOG_DEFAULT, __VA_ARGS__)
+#define KF_PLOG_TEXT(t) os_log(OS_LOG_DEFAULT, "%{public}s", t)
 
 namespace {
 
@@ -75,7 +59,7 @@ KFPremValue to_value(const PrParam& p)
         case kPrParamType_Int8:    v.type = 3; v.num = p.mInt8;  v.raw = (unsigned long long)(long long)p.mInt8;  break;
         case kPrParamType_Int16:   v.type = 3; v.num = p.mInt16; v.raw = (unsigned long long)(long long)p.mInt16; break;
         case kPrParamType_Int32:   v.type = 3; v.num = p.mInt32; v.raw = (unsigned long long)(unsigned int)p.mInt32; break;   // colours: 0xAARRGGBB
-        case kPrParamType_Int64:   v.type = 3; v.num = (double)p.mInt64; v.raw = (unsigned long long)p.mInt64; break;
+        case kPrParamType_Int64:   v.type = 3; v.num = (double)p.mInt64; v.raw = (unsigned long long)p.mInt64; v.wideInteger = true; break;
         case kPrParamType_Float32: v.type = 1; v.num = p.mFloat32; break;
         case kPrParamType_Float64: v.type = 1; v.num = p.mFloat64; break;
         case kPrParamType_Bool:    v.type = 1; v.num = p.mBool ? 1.0 : 0.0; break;
@@ -97,7 +81,7 @@ public:
         for (DeviceSlot& s : g_slots) { if (s.data) kf_gpu_free_data(s.data); s = DeviceSlot(); }
         return suiteError_NoError;
     }
-    // null name = the match name from this module's PiPL ("KAPTAIN KaptainsFilmLook")
+    // null name = the match name from this module's PiPL ("KAPTAIN KaptainsFilmLook04")
     static PrSDKString MatchName(piSuitesPtr, csSDK_int32) { return PrSDKString(); }
 
     prSuiteError Initialize(PrGPUFilterInstance* inst) override
@@ -114,7 +98,7 @@ public:
     prSuiteError Render(const PrGPUFilterRenderParams* rp, const PPixHand* frames, csSDK_size_t frame_count, PPixHand* out_frame) override
     {
         (void)frames; (void)frame_count;
-        KF_PLOG("KaptainsFilmLook Premiere: render called");
+
         if (!rp || !out_frame || !*out_frame) return fail(1);
         void* data = data_for(mDeviceIndex, mDeviceInfo.outDeviceHandle);
         if (!data) return fail(2);
@@ -143,7 +127,7 @@ public:
             if (mVideoSegmentSuite->GetParam(mNodeID, i, rp->inClipTime, &p) != suiteError_NoError) return fail(7);
             vals[(size_t)i] = to_value(p);
         }
-        log_params_once(count, vals);
+
 
         const int frame = rp->inRenderTicksPerFrame > 0 ? (int)(rp->inClipTime / rp->inRenderTicksPerFrame) : 0;
         KFGpuFrameParams fp; std::memset(&fp, 0, sizeof fp);
@@ -153,7 +137,7 @@ public:
         }
         fp.srcPitch = fp.dstPitch = (unsigned)(row_bytes / bpp);
         const int rc = kf_gpu_exec(data, mDeviceInfo.outDeviceHandle, mDeviceInfo.outCommandQueueHandle,
-                                   gpu_pixels, gpu_pixels, fp, passes, use_plan ? &plan : nullptr, bpp == 8 ? 1 : 0);   // in place
+                                   gpu_pixels, gpu_pixels, fp, passes, use_plan ? &plan : nullptr, bpp == 8 ? 1 : 0, true);   // in place
         if (rc != 0) return fail(9 + rc);
         log_once(&done_logged_, bpp == 8 ? "KaptainsFilmLook Premiere: first frame rendered on the GPU (16-bit float)"
                                          : "KaptainsFilmLook Premiere: first frame rendered on the GPU (32-bit float)");
@@ -165,19 +149,9 @@ private:
     // 7 param read, 8 parameters not usable (see the param lines), 10/11 Metal out of memory / failed
     prSuiteError fail(int code) { if (code < 32 && !(failed_ & (1u << code))) { failed_ |= 1u << code; KF_PLOG("KaptainsFilmLook Premiere: frame handed back to the CPU effect, reason %d", code); } return suiteError_Fail; }
     unsigned failed_ = 0;
-    // Numbers only (the macOS log hides strings): how many parameters, and type + value of every one, once per instance.
-    void log_params_once(csSDK_int32 count, const std::vector<KFPremValue>& v)
-    {
-        if (params_logged_) return;
-        params_logged_ = true;
-        KF_PLOG("KaptainsFilmLook Premiere: parameter count %d", (int)count);
-        for (csSDK_int32 i = 0; i < count; ++i)
-            KF_PLOG("KaptainsFilmLook Premiere: param %d type %d value %f x %f y %f raw %llu", (int)i, v[(size_t)i].type, v[(size_t)i].num,
-                    v[(size_t)i].x, v[(size_t)i].y, v[(size_t)i].raw);
-    }
     static void log_once(bool* flag, const char* text) { if (!*flag) { *flag = true; KF_PLOG_TEXT(text); } }
 
-    bool params_logged_ = false, declined_logged_ = false, done_logged_ = false;
+    bool declined_logged_ = false, done_logged_ = false;
 };
 
 DECLARE_GPUFILTER_ENTRY(PrGPUFilterModule<KaptainFilmGPUFilter>)

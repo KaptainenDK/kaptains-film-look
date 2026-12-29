@@ -32,6 +32,12 @@ static inline bool kf_make_grain_plan(const kf::Params& p, int w, int h, KFGpuFr
     v.gColor = col > 0.001f ? 1 : 0;
     v.gWs = std::sqrt(1.f - col); v.gWi = std::sqrt(col);
 
+    if(p.emulsion) {
+        v.peakControl=p.grain_peak_control; v.applyGrain=2; v.seed=base_seed; v.freq=std::round(65536.f/(5.f*size_px))/65536.f;
+        v.fine=std::sqrt(1.f-rough); v.coarse=std::sqrt(rough);
+        v.shadow=p.shadow; v.middle=p.middle; v.light=p.light;
+        return true;
+    }
     plan.layers = v.gColor ? 4 : 1;
     for (int L = 0; L < plan.layers; ++L) {
         const unsigned int id = (unsigned int)L;                      // layered(id): shared = 0, independent = 1 + channel
@@ -189,7 +195,8 @@ static inline bool kf_build_heavy_plan(const kf::Params& p, int w, int h, unsign
         o.P.f[0] = p.lens_enable ? p.lens_amount * 0.30f : 0.f;
         o.P.f[1] = (with_ca && p.ca_enable) ? p.ca_amount * 0.001f : 0.f;
         o.P.f[2] = z; o.P.f[3] = zcx; o.P.f[4] = zcy; o.P.f[5] = rnd;
-        o.P.f[6] = p.lens_zone.start; o.P.f[7] = p.lens_zone.full; o.P.f[8] = p.ca_zone.start; o.P.f[9] = p.ca_zone.full;
+        o.P.f[11]=1.f/(.25f*diag*diag*z*z); o.P.f[12]=1.f/z;
+        o.P.f[10]=1.f/p.squeeze; o.P.f[6] = p.lens_zone.start; o.P.f[7] = p.lens_zone.full; o.P.f[8] = p.ca_zone.start; o.P.f[9] = p.ca_zone.full;
         o.P.i[0] = kf_edge_code(p.lens_edge); o.P.i[1] = kf_zone_ev(p.lens_zone) ? 1 : 0; o.P.i[2] = kf_zone_ev(p.ca_zone) ? 1 : 0;
     };
     int cur;
@@ -215,20 +222,51 @@ static inline bool kf_build_heavy_plan(const kf::Params& p, int w, int h, unsign
         const kf::ZoneRange& zr = p.lblur_zone;
         if (p.lblur_type == kf::LensBlurType::Soft) {
             const float smax = p.lblur_amount * 0.005f * diag;
-            int b1 = B.gauss_big_to(cur, smax / 3.f), b2 = B.gauss_big_to(cur, smax * 2.f / 3.f), b3 = B.gauss_big_to(cur, smax);
+            bool reduced=diag>=3000 && smax>=3.f && std::min(w,h)>=8;
+            int base=reduced?B.down_to(cur,cur):cur;
+            auto soft=[&](float sigma){
+                return B.gauss_big_to(base,sigma);
+            };
+            float unit=smax/(reduced?6.f:3.f);
+            int b1=soft(unit),b2=soft(unit*2.f),b3=soft(unit*3.f);
+            B.release(base,cur);
             int out = B.alloc(w, h);
             KFOp& o = B.op(KF_K_LBSOFT, cur, b1, b2, b3, out);
+            if(reduced){o.P.i[1]=pl.bufs[b1].w;o.P.i[2]=pl.bufs[b1].h;}
             o.P.f[0] = zcx; o.P.f[1] = zcy; o.P.f[2] = rnd; o.P.f[3] = zr.start; o.P.f[4] = zr.full; o.P.i[0] = kf_zone_ev(zr) ? 1 : 0;
             B.release(b1, cur); B.release(b2, cur); B.release(b3, cur);
             B.release(cur); cur = out;
         } else {
             const float ang = p.lblur_angle * 3.14159265358979f / 180.f;
             int out = B.alloc(w, h);
-            KFOp& o = B.op(KF_K_LBMOVE, cur, -1, -1, -1, out);
-            o.P.f[0] = p.lblur_amount * 0.01f * diag; o.P.f[1] = std::cos(ang); o.P.f[2] = std::sin(ang);
-            o.P.f[3] = zcx; o.P.f[4] = zcy; o.P.f[5] = rnd; o.P.f[6] = zr.start; o.P.f[7] = zr.full;
-            o.P.i[0] = p.lblur_type == kf::LensBlurType::Radial ? 1 : (p.lblur_type == kf::LensBlurType::Swirl ? 2 : 3);
-            o.P.i[1] = kf_zone_ev(zr) ? 1 : 0;
+            int mip[3]={-1,-1,-1};
+            const bool pupil=static_cast<int>(p.lblur_type)>=4;
+            if (pupil) {
+                int prev=cur;
+                for (int& level : mip) {
+                    int mid=B.down_to(prev,prev);
+                    prev=level=B.down_to(mid,prev);
+                }
+            }
+            // Positive grid step builds the field. Negative resolves it into
+            // the sharp image. At diameter <14 the fine pass never uses mip 3.
+            int step=pupil ? kf::pupil_stride(p.lblur_amount*.01f*diag) : 1;
+            auto emit=[&](int dst,int last,int grid){
+                KFOp& o = B.op(KF_K_LBMOVE, cur, mip[0], mip[1], last, dst);
+                if (pupil) o.kw=kf::pupil_samples();
+                o.P.f[0] = p.lblur_amount * 0.01f * diag; o.P.f[1] = std::cos(ang); o.P.f[2] = std::sin(ang);
+                o.P.f[3] = zcx; o.P.f[4] = zcy; o.P.f[5] = rnd; o.P.f[6] = zr.start; o.P.f[7] = zr.full;
+                o.P.i[0] = static_cast<int>(p.lblur_type);
+                o.P.i[1] = kf_zone_ev(zr) ? 1 : 0;
+                o.P.i[2]=grid;
+            };
+            if(step>1){
+                int field=B.alloc((w+step-1)/step,(h+step-1)/step);
+                emit(field,mip[2],step);
+                emit(out,field,-step);
+                B.release(field,cur);
+            } else emit(out,mip[2],1);
+            for (int level : mip) B.release(level,cur);
             B.release(cur); cur = out;
         }
     }
@@ -245,14 +283,17 @@ static inline bool kf_build_heavy_plan(const kf::Params& p, int w, int h, unsign
 
     // 5 + 6: bloom and halation (mirror add_glow)
     auto glow_stage = [&](bool on, float thr, float inten, float radius_pct, const float tint[3], float blur, float stretch,
-                          float stretch_angle, const kf::ZoneRange& zr) {
+                          float stretch_angle, const kf::ZoneRange& zr,float edge=0,float red=0) {
         if (!on || inten == 0.f) return;
         const float radius_px = std::max(radius_pct * 0.01f * diag, 1.5f);
         int levels = (int)std::ceil(std::log2(std::max(radius_px, 1.5f) / 1.5f));
         levels = std::min(std::max(levels, 0), 10);
         int mask = B.alloc(w, h);
-        B.op(KF_K_MASK, cur, -1, -1, -1, mask).P.f[0] = thr;
-        std::vector<int> raw(1, mask);
+        auto& m=B.op(KF_K_MASK,cur,-1,-1,-1,mask);
+        m.P.f[0]=thr; m.P.i[0]=edge>0||red>0;
+        bool halfRes=diag>=3000 && radius_px>=6 && std::min(w,h)>=8;
+        std::vector<int> raw(1,halfRes?B.down_to(mask,mask):mask);
+        if(halfRes)--levels;
         for (int i = 0; i < levels; ++i) {
             if (std::min(pl.bufs[raw.back()].w, pl.bufs[raw.back()].h) < 4) break;
             raw.push_back(B.down_to(raw.back(), raw.back()));            // keep every level: they are blurred afterwards
@@ -260,19 +301,22 @@ static inline bool kf_build_heavy_plan(const kf::Params& p, int w, int h, unsign
         const int n = (int)raw.size();
         std::vector<int> bl(n);
         for (int i = 0; i < n; ++i) bl[i] = B.gauss_to(raw[i], 1.2f);
-        for (int i = 0; i < n; ++i) B.release(raw[i]);
+        for (int i = 0; i < n; ++i) if(raw[i]!=mask) B.release(raw[i]);
         int S = bl[n - 1];
         for (int i = n - 2; i >= 0; --i) {
             int out = B.alloc(pl.bufs[bl[i]].w, pl.bufs[bl[i]].h);
-            B.op(KF_K_UPADD, S, bl[i], -1, -1, out);
+            B.op(KF_K_UPADD, S, bl[i], -1, -1, out).P.f[0]=red;
             B.release(S); B.release(bl[i]);
             S = out;
         }
         int g = S;
+        if(halfRes && (blur>0.f || stretch>0.f)){g=B.alloc(w,h); B.op(KF_K_UP,S,-1,-1,-1,g); B.release(S);}
         if (blur > 0.f) { int g2 = B.gauss_big_to(g, blur * 0.01f * diag); if (g2 != g) { B.release(g); g = g2; } }
         if (stretch > 0.f) { int g2 = B.dir_to(g, stretch_angle, stretch * 6.f * radius_px); if (g2 != g) { B.release(g); g = g2; } }
         int out = B.alloc(w, h);
-        KFOp& o = B.op(KF_K_ADDGLOW, cur, g, -1, -1, out);
+        KFOp& o = B.op(KF_K_ADDGLOW, cur, g, mask, -1, out);
+        o.P.f[9]=edge*n; B.release(mask);
+        if(halfRes && blur<=0.f && stretch<=0.f){o.P.i[1]=pl.bufs[g].w;o.P.i[2]=pl.bufs[g].h;}
         o.P.f[0] = inten / (float)n; o.P.f[1] = tint[0]; o.P.f[2] = tint[1]; o.P.f[3] = tint[2];
         o.P.f[4] = zr.start; o.P.f[5] = zr.full; o.P.f[6] = zcx; o.P.f[7] = zcy; o.P.f[8] = rnd;
         o.P.i[0] = kf_zone_ev(zr) ? 1 : 0;
@@ -281,7 +325,7 @@ static inline bool kf_build_heavy_plan(const kf::Params& p, int w, int h, unsign
     glow_stage(p.bloom_enable, p.bloom_threshold, p.bloom_intensity, p.bloom_radius, p.bloom_tint, p.bloom_blur,
                p.bloom_stretch, p.bloom_stretch_angle, p.bloom_zone);
     glow_stage(p.halation_enable, p.halation_threshold, p.halation_intensity, p.halation_radius, p.halation_tint, p.halation_blur,
-               p.halation_stretch, p.halation_stretch_angle, p.halation_zone);
+               p.halation_stretch, p.halation_stretch_angle, p.halation_zone,p.haloEdge,p.haloRed);
 
     pl.cur = cur;
     return (pl.need & ~groups) == 0 && (groups & KF_GRP_GEO) != 0;
@@ -309,6 +353,8 @@ static inline KFGpuFrameParams kf_make_frame_params(const kf::Params& p, int w, 
     v.zoneStart = p.vig_zone.start; v.zoneFull = p.vig_zone.full;
     v.cx = kf_clamp01f(p.zone_center_x) * (float)w; v.cy = kf_clamp01f(p.zone_center_y) * (float)h;
     v.roundness = kf_clamp01f(p.zone_roundness);
+    v.response=p.response; v.shoulder=p.shoulder; v.toe=p.toe; v.contrast=p.contrast;
+    v.saturation=p.saturation; v.density=p.density; v.shift=p.shift; v.fade=p.fade;
     KFGrainPlan plan;
     if (kf_make_grain_plan(p, w, h, v, plan) && passes) kf_build_grain_passes(plan, w, h, *passes);
     return v;

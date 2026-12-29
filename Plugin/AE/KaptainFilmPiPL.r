@@ -10,7 +10,7 @@
 resource 'PiPL' (16000) {
 	{
 		Kind { AEEffect },
-		Name { "Kaptains Film Look" },
+		Name { "Kaptains Film Look 0.4" },
 		Category { "Kaptain" },
 #ifdef AE_OS_WIN
     #if defined(AE_PROC_INTELx64)
@@ -24,13 +24,13 @@ resource 'PiPL' (16000) {
 #endif
 		AE_PiPL_Version { 2, 0 },
 		AE_Effect_Spec_Version { PF_PLUG_IN_VERSION, PF_PLUG_IN_SUBVERS },
-		AE_Effect_Version { 32786 /* 0.1.0 develop build 18 */ },
+		AE_Effect_Version { 131105 /* 0.4.0 develop build 33 */ },
 		AE_Effect_Info_Flags { 0 },
 		/* PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_NON_PARAM_VARY */
-		AE_Effect_Global_OutFlags { 0x02008004 },
+		AE_Effect_Global_OutFlags { 0x06008004 },
 		/* PF_OutFlag2_FLOAT_COLOR_AWARE | PF_OutFlag2_SUPPORTS_SMART_RENDER | PF_OutFlag2_SUPPORTS_THREADED_RENDERING */
-		AE_Effect_Global_OutFlags_2 { 0x0A001400 },
-		AE_Effect_Match_Name { "KAPTAIN KaptainsFilmLook" },
+		AE_Effect_Global_OutFlags_2 { 0x0A001408 },
+		AE_Effect_Match_Name { "KAPTAIN KaptainsFilmLook04" },
 		AE_Reserved_Info { 0 },
 		AE_Effect_Support_URL { "https://kaptainen.dk" }
 	}

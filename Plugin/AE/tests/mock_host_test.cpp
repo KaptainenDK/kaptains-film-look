@@ -55,18 +55,18 @@ static void setup(Run& r, int w, int h, void* indata, void* outdata, int rowbyte
     PF_LayerDef& ld = r.defs[KF_INPUT].u.ld; ld.width = w; ld.height = h; ld.rowbytes = rowbytes; ld.data = (PF_PixelPtr)indata;
     r.outw.width = w; r.outw.height = h; r.outw.rowbytes = rowbytes; r.outw.data = (PF_PixelPtr)outdata;
     r.defs[KF_ZONE_CENTER].u.td.x_value = (PF_Fixed)(cx * w * 65536.0); r.defs[KF_ZONE_CENTER].u.td.y_value = (PF_Fixed)(0.5 * h * 65536.0);
-    r.defs[KF_ZONE_ROUNDNESS].u.fs_d.value = 1;
+    r.defs[KF_ZONE_ROUNDNESS].u.fs_d.value = (1) * ui_scale(KF_ZONE_ROUNDNESS);
     r.defs[KF_INPUT_SPACE].u.pd.value = 3;           // Linear (so values are easy to reason about)
-    r.defs[KF_MIX].u.fs_d.value = 1;
+    r.defs[KF_MIX].u.fs_d.value = (1) * ui_scale(KF_MIX);
     r.defs[KF_VIG_ON].u.bd.value = 1; r.defs[KF_GRAIN_ON].u.bd.value = 1;
     r.defs[KF_LENS_EDGE].u.pd.value = 2; r.defs[KF_LB_TYPE].u.pd.value = 1;
-    r.defs[KF_LENS_ZOOM].u.fs_d.value = 1;
+    r.defs[KF_LENS_ZOOM].u.fs_d.value = (1) * ui_scale(KF_LENS_ZOOM);
     r.defs[KF_BLOOM_TINT].u.cd.value = {255,255,255,255}; r.defs[KF_HAL_TINT].u.cd.value = {255,255,77,15};
-    r.defs[KF_VIG_AMOUNT].u.fs_d.value = vig; r.defs[KF_VIG_SOFTNESS].u.fs_d.value = 0.3;
-    r.defs[KF_VIG_ZONE_START].u.fs_d.value = 0.3; r.defs[KF_VIG_ZONE_FULL].u.fs_d.value = 1.0;
-    r.defs[KF_GRAIN_AMOUNT].u.fs_d.value = grain; r.defs[KF_GRAIN_SIZE].u.fs_d.value = 1;
-    r.defs[KF_GRAIN_ROUGHNESS].u.fs_d.value = 0; r.defs[KF_GRAIN_COLOR].u.fs_d.value = 0;
-    r.defs[KF_GRAIN_MIDTONE].u.fs_d.value = 0; r.defs[KF_GRAIN_SEED].u.sd.value = 1; r.defs[KF_GRAIN_ANIMATE].u.bd.value = 1;
+    r.defs[KF_VIG_AMOUNT].u.fs_d.value = (vig) * ui_scale(KF_VIG_AMOUNT); r.defs[KF_VIG_SOFTNESS].u.fs_d.value = (0.3) * ui_scale(KF_VIG_SOFTNESS);
+    r.defs[KF_VIG_ZONE_START].u.fs_d.value = (0.3) * ui_scale(KF_VIG_ZONE_START); r.defs[KF_VIG_ZONE_FULL].u.fs_d.value = (1.0) * ui_scale(KF_VIG_ZONE_FULL);
+    r.defs[KF_GRAIN_AMOUNT].u.fs_d.value = (grain) * ui_scale(KF_GRAIN_AMOUNT); r.defs[KF_GRAIN_SIZE].u.fs_d.value = (1) * ui_scale(KF_GRAIN_SIZE);
+    r.defs[KF_GRAIN_ROUGHNESS].u.fs_d.value = (0) * ui_scale(KF_GRAIN_ROUGHNESS); r.defs[KF_GRAIN_COLOR].u.fs_d.value = (0) * ui_scale(KF_GRAIN_COLOR);
+    r.defs[KF_GRAIN_MIDTONE].u.fs_d.value = (0) * ui_scale(KF_GRAIN_MIDTONE); r.defs[KF_GRAIN_SEED].u.sd.value = 1; r.defs[KF_GRAIN_ANIMATE].u.bd.value = 1;
 }
 
 // ---- mock of the SmartFX callbacks ----
@@ -113,11 +113,66 @@ static PF_Err run_smart(Run& r, void* indata, void* outdata, int rowbytes, int o
     return e;
 }
 
+static PF_ParamDef registered[KF_NUM_PARAMS];
 static int g_param_count = 0; static std::vector<int> g_ids;
-static PF_Err mock_add_param(PF_ProgPtr, A_long, PF_ParamDefPtr def) { ++g_param_count; if (def->uu.id) g_ids.push_back(def->uu.id); return PF_Err_NONE; }
+static PF_Err mock_add_param(PF_ProgPtr, A_long, PF_ParamDefPtr def) { ++g_param_count; if (g_param_count < KF_NUM_PARAMS) registered[g_param_count]=*def; if (def->uu.id) g_ids.push_back(def->uu.id); return PF_Err_NONE; }
 
 int main() {
     const int W = 64, H = 36;
+    CHECK(read_slider(KF_MIX, 50)==0.5f && read_slider(KF_GRAIN_AMOUNT,30)==0.30f &&
+          read_slider(KF_VIG_ZONE_START,35)==0.35f && read_slider(KF_BLOOM_RADIUS,1.4)==1.4f &&
+          read_slider(KF_VIG_AMOUNT,-1)==-1 && read_slider(KF_LENS_ZOOM,100)==1,
+          "UI units: percent, radius, stops and zoom");
+    CHECK(fabs(read_slider(KF_GRAIN_SIZE,1)*std::hypot(1920.,1080.)/1600.-1)<0.00001 &&
+          fabs(read_slider(KF_CA_AMOUNT,1)*std::hypot(1920.,1080.)/2000.-1)<0.00001,
+          "HD pixel controls match the actual diagonal");
+    {
+      std::vector<PF_Pixel8> a(W*H), b(W*H), c(W*H);
+      for (auto& pixel : a) { pixel.alpha=255; pixel.red=pixel.green=pixel.blue=128; }
+      Run r; setup(r,W,H,a.data(),b.data(),W*4,1,0); g_fmt=PF_PixelFormat_ARGB32;
+      auto err = run_smart(r,a.data(),b.data(),0,0,0,W,H,4);
+      r.defs[KF_SHOW_ZONES].u.bd.value=1;
+      auto err2 = run_smart(r,a.data(),c.data(),0,0,0,W,H,4);
+      CHECK(!err && !err2 && b[0].red < 128 && !memcmp(b.data(),c.data(),W*H*4),
+            "AE SmartFX guides do not change output pixels");
+      r.in.appl_id = kAppID_Premiere;
+      CHECK(!make_params(info_from(r.ptrs,&r.in),W,H,0,0).show_zones,
+            "Premiere legacy checkbox never reaches the CPU renderer");
+      CHECK(inactive(KF_LB_AMOUNT,r.ptrs) && !inactive(KF_VIG_AMOUNT,r.ptrs),"Disabled groups preserve editable On switch");
+      r.in.appl_id=0; r.defs[KF_COMPARE].u.bd.value=1;
+      CHECK(inactive(KF_MIX,r.ptrs) && !run_smart(r,a.data(),c.data(),0,0,0,W,H,4) &&
+        !memcmp(a.data(),c.data(),W*H*4),"Compare Original is byte exact");
+      r.defs[KF_COMPARE].u.bd.value=0; r.in.appl_id=kAppID_Premiere;
+      PF_UserChangedParamExtra action = {}; action.param_index = KF_APPLY_LOOK;
+      action.param_index=KF_FORMAT;
+      r.defs[KF_FORMAT].u.pd.value=6;
+      EffectMain(PF_Cmd_USER_CHANGED_PARAM,&r.in,&r.out,r.ptrs,&r.outw,&action);
+      auto film8=make_params(info_from(r.ptrs,&r.in),W,H,0,0);
+      CHECK(fabs(film8.grain_size*kf::grainHdScale-1.65)<.001 && film8.grain_color==0 && film8.grain_amount==.77f && film8.grain_roughness==.62f,"8 mm matches sample 3");
+      r.defs[KF_GRAIN_COLOR].u.fs_d.value=21;
+      r.defs[KF_GRAIN_SIZE].u.fs_d.value=2.89;
+      film8=make_params(info_from(r.ptrs,&r.in),W,H,0,0);
+      CHECK(fabs(film8.grain_size*kf::grainHdScale-2.89)<.001 && fabs(film8.grain_color-.21f)<.001,"8 mm allows larger coloured grains");
+      r.defs[KF_FORMAT].u.pd.value=1;
+      action.param_index=KF_APPLY_LOOK;
+      for (int n=0; n<10; ++n) {
+          r.defs[KF_APPLY_LOOK].u.pd.value=n+2;
+          auto result=EffectMain(PF_Cmd_USER_CHANGED_PARAM,&r.in,&r.out,r.ptrs,&r.outw,&action);
+          auto kp=make_params(info_from(r.ptrs,&r.in),W,H,0,0);
+          const auto& l=kf::looks[n];
+          constexpr double strengths[] = {22,17,24,52,14,22,34,12,20,77};
+          constexpr double widths[] = {1.05,1.05,1.12,1.96,1.29,.99,1.20,.99,1.10,1.65};
+          CHECK(fabs(r.defs[KF_GRAIN_AMOUNT].u.fs_d.value-strengths[n])<0.001 &&
+                fabs(r.defs[KF_GRAIN_SIZE].u.fs_d.value-widths[n])<0.005,
+                "Grain strength and displayed HD width match the selected look");
+          CHECK(!result && kp.grain_amount==l.grain && kp.vig_amount==l.vignette &&
+                (kp.bloom_enable ? kp.bloom_intensity : 0)==l.bloom && (kp.halation_enable ? kp.halation_intensity : 0)==l.halo &&
+                kp.bloom_enable==(l.bloom!=0) && kp.lens_enable==(l.lens!=0) &&
+                kp.input_space==kf::InputSpace::Linear && r.defs[KF_APPLY_LOOK].u.pd.value==n+2 &&
+                r.defs[KF_GRAIN_AMOUNT].uu.change_flags==PF_ChangeFlag_CHANGED_VALUE,
+                "Apply Look writes editable parameters and preserves input space");
+      }
+    }
     // ---- 8 bit, opaque grey 0.5 ----
     { std::vector<PF_Pixel8> a(W * H), b(W * H);
       for (auto& p : a) { p.alpha = 255; p.red = p.green = p.blue = 128; }
@@ -225,11 +280,11 @@ int main() {
       for (int y = 0; y < H2; ++y) for (int x = 0; x < W2; ++x) { PF_PixelFloat& p = a[y * W2 + x];
           p.alpha = 1; p.red = p.green = p.blue = (x > 40 && x < 56 && y > 20 && y < 34) ? 3.0f : 0.3f; }
       struct E { const char* name; int on_idx; void (*cfg)(Run&); };
-      auto cfg_lens = [](Run& r) { r.defs[KF_LENS_AMOUNT].u.fs_d.value = 0.5; };
-      auto cfg_ca = [](Run& r) { r.defs[KF_CA_AMOUNT].u.fs_d.value = 2.0; };
-      auto cfg_lb = [](Run& r) { r.defs[KF_LB_AMOUNT].u.fs_d.value = 3.0; r.defs[KF_LB_ZONE_START].u.fs_d.value = 0.0; r.defs[KF_LB_ZONE_FULL].u.fs_d.value = 0.0; };
-      auto cfg_bloom = [](Run& r) { r.defs[KF_BLOOM_THRESHOLD].u.fs_d.value = 0.5; r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = 1.0; r.defs[KF_BLOOM_RADIUS].u.fs_d.value = 5.0; };
-      auto cfg_hal = [](Run& r) { r.defs[KF_HAL_THRESHOLD].u.fs_d.value = 0.5; r.defs[KF_HAL_INTENSITY].u.fs_d.value = 1.0; r.defs[KF_HAL_RADIUS].u.fs_d.value = 5.0; };
+      auto cfg_lens = [](Run& r) { r.defs[KF_LENS_AMOUNT].u.fs_d.value = (0.5) * ui_scale(KF_LENS_AMOUNT); };
+      auto cfg_ca = [](Run& r) { r.defs[KF_CA_AMOUNT].u.fs_d.value = (2.0) * ui_scale(KF_CA_AMOUNT); };
+      auto cfg_lb = [](Run& r) { r.defs[KF_LB_AMOUNT].u.fs_d.value = (3.0) * ui_scale(KF_LB_AMOUNT); r.defs[KF_LB_ZONE_START].u.fs_d.value = (0.0) * ui_scale(KF_LB_ZONE_START); r.defs[KF_LB_ZONE_FULL].u.fs_d.value = (0.0) * ui_scale(KF_LB_ZONE_FULL); };
+      auto cfg_bloom = [](Run& r) { r.defs[KF_BLOOM_THRESHOLD].u.fs_d.value = (0.5) * ui_scale(KF_BLOOM_THRESHOLD); r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = (1.0) * ui_scale(KF_BLOOM_INTENSITY); r.defs[KF_BLOOM_RADIUS].u.fs_d.value = (5.0) * ui_scale(KF_BLOOM_RADIUS); };
+      auto cfg_hal = [](Run& r) { r.defs[KF_HAL_THRESHOLD].u.fs_d.value = (0.5) * ui_scale(KF_HAL_THRESHOLD); r.defs[KF_HAL_INTENSITY].u.fs_d.value = (1.0) * ui_scale(KF_HAL_INTENSITY); r.defs[KF_HAL_RADIUS].u.fs_d.value = (5.0) * ui_scale(KF_HAL_RADIUS); };
       E es[] = {{"lens distortion", KF_LENS_ON, cfg_lens}, {"chromatic aberration", KF_CA_ON, cfg_ca}, {"lens blur", KF_LB_ON, cfg_lb},
                 {"bloom", KF_BLOOM_ON, cfg_bloom}, {"halation", KF_HAL_ON, cfg_hal}};
       for (auto& e : es) {
@@ -245,22 +300,72 @@ int main() {
           CHECK(memcmp(on.data(), sm.data(), on.size() * sizeof(PF_PixelFloat)) == 0, (std::string(e.name) + ": SmartFX identical to the classic path").c_str()); }
       // Mix = 0 gives back the original even with effects on
       Run r; setup(r, W2, H2, a.data(), on.data(), W2 * sizeof(PF_PixelFloat), 2.0, 0.0); g_fmt = PF_PixelFormat_ARGB128;
-      r.defs[KF_BLOOM_ON].u.bd.value = 1; r.defs[KF_BLOOM_THRESHOLD].u.fs_d.value = 0.5; r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = 1; r.defs[KF_BLOOM_RADIUS].u.fs_d.value = 5;
-      r.defs[KF_MIX].u.fs_d.value = 0;
+      r.defs[KF_BLOOM_ON].u.bd.value = 1; r.defs[KF_BLOOM_THRESHOLD].u.fs_d.value = (0.5) * ui_scale(KF_BLOOM_THRESHOLD); r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = (1) * ui_scale(KF_BLOOM_INTENSITY); r.defs[KF_BLOOM_RADIUS].u.fs_d.value = (5) * ui_scale(KF_BLOOM_RADIUS);
+      r.defs[KF_MIX].u.fs_d.value = (0) * ui_scale(KF_MIX);
       EffectMain(PF_Cmd_RENDER, &r.in, &r.out, r.ptrs, &r.outw, nullptr);
       double dmax = 0; for (size_t i = 0; i < a.size(); ++i) dmax = std::max(dmax, (double)fabs(a[i].red - on[i].red));
       CHECK(dmax < 1e-4, "Mix 0 returns the original"); }
+    {
+        KFInfo info={};info.resp_on=1;info.format=1;info.stock=1;
+        kf::Params p;apply_profiles(info,p);
+        CHECK(!p.response && p.emulsion,"Neutral bypasses curve, new grain active");
+        info.stock=5;info.optic=3;info.anam=4;info.format=4;
+        apply_profiles(info,p);
+        CHECK(p.saturation==0 && p.response && p.grain_color==0,"Silver stock removes chroma");
+        CHECK(p.squeeze==2.f&&p.bloom_stretch>.8f&&p.ca_amount>.5f,"Lens and anamorphic profiles");
+        CHECK(p.grain_peak_control==1.f,"8mm peak control");
+        for (int format=1;format<=5;++format) {
+            KFInfo test={};test.format=format;
+            kf::Params q;q.grain_size=1.f;apply_profiles(test,q);
+            const float size[]={1,.72f,1.35f,2.1f,1},peak[]={0,0,.75f,1,0};
+            CHECK(q.grain_size==size[format-1] && q.grain_peak_control==peak[format-1],
+                  "format keeps size and selects the intended peak control");
+        }
+        for(float t : {0.f,.5f,1.f,1.5f,3.f,5.f}) {
+            float y=em_soft_peak(t,1.f);
+            CHECK(y==-em_soft_peak(-t,1.f) && y<2.f && (t>1.f ? y<t : y==t) &&
+                  em_soft_peak(t,0.f)==t,"noise shoulder is symmetric and preserves bypass");
+        }
+        CHECK(p.grain_size>2.f,"8mm increases size");
+        CHECK(em_response(2,2,.5f,0,1,1,0,0,0,0)<2,"Roll-off compresses highlights");
+        CHECK(em_response(.04f,.04f,0,.7f,1,1,0,0,0,0)<.04f,"Toe deepens shadows");
+        CHECK(em_response(0,0,0,0,1,1,0,0,.5f,0)>.02f,"Fade raises black");
+        CHECK(em_sample(4,5,6)!=em_sample(4,5,7),"Frame seed changes grain");
+    }
     // ---- parameter list: ParamsSetup adds exactly KF_NUM_PARAMS - 1 params, unique disk ids ----
     { Run r; memset(&r, 0, sizeof r); g_param_count = 0; g_ids.clear(); r.in.inter.add_param = mock_add_param; r.in.inter.register_ui = mock_register_ui;
       EffectMain(PF_Cmd_PARAMS_SETUP, &r.in, &r.out, r.ptrs, nullptr, nullptr);
       CHECK(r.out.num_params == KF_NUM_PARAMS, "ParamsSetup reports KF_NUM_PARAMS");
       CHECK(g_param_count == KF_NUM_PARAMS - 1, "ParamsSetup adds one param per enum slot (UI order matches the enum)");
+      CHECK(registered[KF_APPLY_LOOK].uu.id == ID_APPLY_LOOK && registered[KF_APPLY_LOOK].u.pd.num_choices==11 &&
+            (registered[KF_APPLY_LOOK].flags & PF_ParamFlag_SUPERVISE) && registered[KF_MIX].u.fs_d.value==100,
+            "Apply Look, Mix and their defaults are registered in panel order");
+      CHECK(registered[KF_BLOOM_ON].u.bd.value && registered[KF_HAL_ON].u.bd.value &&
+            registered[KF_VIG_ON].u.bd.value && registered[KF_GRAIN_ON].u.bd.value &&
+            !registered[KF_LENS_ON].u.bd.value && !registered[KF_LB_ON].u.bd.value && !registered[KF_CA_ON].u.bd.value,
+            "Signature enables four effects without reframing");
+      CHECK(fabs(registered[KF_GRAIN_AMOUNT].u.fs_d.value-22)<0.001 &&
+            fabs(registered[KF_GRAIN_SIZE].u.fs_d.value-1.05)<0.001 &&
+            registered[KF_GRAIN_AMOUNT].u.fs_d.display_flags==PF_ValueDisplayFlag_PERCENT &&
+            registered[KF_GRAIN_SIZE].u.fs_d.display_flags==0 &&
+            registered[KF_VIG_ZONE_START].u.fs_d.value==35, "Registered units and zone start");
       bool uniq = true; for (size_t i = 0; i < g_ids.size(); ++i) for (size_t j = i + 1; j < g_ids.size(); ++j) uniq = uniq && g_ids[i] != g_ids[j];
       CHECK(uniq, "disk ids are unique"); }
+    {
+      KFPremValue vals[KF_NUM_PARAMS]={}; auto& x=vals[KF_HAL_TINT]; x.type=3;
+      KFPremReader reader{vals}; float rgb[3];
+      for(int m=0;m<3;m++){vals[KF_INPUT_SPACE].type=3; vals[KF_INPUT_SPACE].num=m;
+          CHECK(reader.pop(KF_INPUT_SPACE)==m+1,"Premiere GPU transfer index maps to AE popup");}
+      auto matches=[&](int r,int g,int b){reader.colour(KF_HAL_TINT,rgb);return reader.ok && std::lround(255*rgb[0])==r && std::lround(255*rgb[1])==g && std::lround(255*rgb[2])==b;};
+      x.raw=0xffff4d0full; CHECK(matches(255,77,15),"ARGB8 halation");
+      x.wideInteger=true; x.raw=0xff00ff004d000f00ull; CHECK(matches(255,77,15),"Premiere wide warm halation");
+      x.raw=0xff00ff00ff00ff00ull; CHECK(matches(255,255,255),"Premiere wide white bloom");
+      x.raw=0x000000000000ff00ull; CHECK(matches(0,0,255),"Premiere wide blue with zero alpha");
+    }
     // ---- global setup / flags ----
     { Run r; memset(&r, 0, sizeof r); EffectMain(PF_Cmd_GLOBAL_SETUP, &r.in, &r.out, r.ptrs, nullptr, nullptr);
-      CHECK((r.out.out_flags & PF_OutFlag_NON_PARAM_VARY) && (r.out.out_flags & PF_OutFlag_DEEP_COLOR_AWARE), "global setup flags (match PiPL 0x02008004)");
-      CHECK(r.out.out_flags2 == 0x0A001400, "global setup flags2 (match PiPL 0x0A001400: GPU F32 added)");
+      CHECK((r.out.out_flags & PF_OutFlag_NON_PARAM_VARY) && (r.out.out_flags & PF_OutFlag_DEEP_COLOR_AWARE), "global setup flags (match PiPL 0x06008004)");
+      CHECK(r.out.out_flags2 == 0x0A001408, "global setup flags2 (match PiPL 0x0A001408: GPU F32 added)");
       CHECK((r.out.out_flags2 & PF_OutFlag2_FLOAT_COLOR_AWARE) && (r.out.out_flags2 & PF_OutFlag2_SUPPORTS_SMART_RENDER), "FLOAT_COLOR_AWARE comes with SUPPORTS_SMART_RENDER (the After Effects error)");
       // the PiPL text must carry exactly the same flag values as the code
       FILE* f = fopen("KaptainFilmPiPL.r", "r"); std::string txt; if (f) { char buf[512]; while (fgets(buf, sizeof buf, f)) txt += buf; fclose(f); }
@@ -320,7 +425,9 @@ int main() {
           a[i].alpha = al; a[i].red = (0.2f + 0.01f * (i % 50)) * al; a[i].green = 0.4f * al; a[i].blue = (0.9f - 0.005f * (i % 90)) * al;
           ga[i * 4 + 0] = a[i].blue; ga[i * 4 + 1] = a[i].green; ga[i * 4 + 2] = a[i].red; ga[i * 4 + 3] = a[i].alpha; }
       Run r; setup(r, GW, GH, a.data(), c.data(), GW * sizeof(PF_PixelFloat), 1.5, 1.0); g_fmt = PF_PixelFormat_ARGB128;
-      r.defs[KF_SHOW_ZONES].u.bd.value = 1;   // burned-in zone rings are drawn on the CPU: forces the CPU-stage GPU path under test here
+      // Exercise GPU fallback through a missing lens kernel, independent of guides.
+      r.defs[KF_LENS_ON].u.bd.value = 1; r.defs[KF_LENS_AMOUNT].u.fs_d.value = (0.1) * ui_scale(KF_LENS_AMOUNT);
+      g_groups = 0;
       g_smart_cmd = PF_Cmd_SMART_RENDER; g_what_gpu = PF_GPU_Framework_NONE;
       run_smart(r, a.data(), c.data(), 0, 0, 0, GW, GH, sizeof(PF_PixelFloat));
       CHECK(!(g_pre_out.flags & PF_RenderOutputFlag_GPU_RENDER_POSSIBLE), "pre-render: no GPU flag when AE renders on the CPU");
@@ -339,12 +446,12 @@ int main() {
       std::vector<float> part(20 * 10 * 4); g_fmt = PF_PixelFormat_GPU_BGRA128;
       run_smart(r, ga.data(), part.data(), 0, 20, 10, 20, 10, 16);
       bool same = true; for (int y = 0; y < 10; ++y) for (int x = 0; x < 20; ++x) same = same && fabsf(part[(y * 20 + x) * 4 + 2] - gd[((10 + y) * GW + 20 + x) * 4 + 2]) < 1e-6;
-      CHECK(same, "GPU path: cropped output rectangle matches the full render");
+      CHECK(same, "GPU path: cropped output rectangle matches the full render"); g_groups = 7;
       g_smart_cmd = PF_Cmd_SMART_RENDER; g_what_gpu = PF_GPU_Framework_NONE; g_fmt = PF_PixelFormat_ARGB128; }
     // ---- build 10 / step 2a: vignette-only frames stay entirely on the GPU ----
     { const int GW = 48, GH = 30; std::vector<float> ga(GW * GH * 4, 0.5f), gd(GW * GH * 4);
       Run r; setup(r, GW, GH, ga.data(), gd.data(), GW * 16, 1.5, 1.0, 0.3); r.defs[KF_GRAIN_ON].u.bd.value = 0;
-      r.defs[KF_VIG_SOFTNESS].u.fs_d.value = 0.4; r.defs[KF_MIX].u.fs_d.value = 0.75; r.defs[KF_ZONE_ROUNDNESS].u.fs_d.value = 0.6;
+      r.defs[KF_VIG_SOFTNESS].u.fs_d.value = (0.4) * ui_scale(KF_VIG_SOFTNESS); r.defs[KF_MIX].u.fs_d.value = (0.75) * ui_scale(KF_MIX); r.defs[KF_ZONE_ROUNDNESS].u.fs_d.value = (0.6) * ui_scale(KF_ZONE_ROUNDNESS);
       g_fmt = PF_PixelFormat_GPU_BGRA128; g_smart_cmd = PF_Cmd_SMART_RENDER_GPU; g_what_gpu = PF_GPU_Framework_METAL; g_gpu_calls = 0; g_vig_calls = 0;
       run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
       CHECK(g_vig_calls == 1 && g_gpu_calls == 0, "vignette only: whole frame on the GPU (no CPU stage)");
@@ -357,7 +464,7 @@ int main() {
       CHECK(g_vig_seen.inputSpace == 2, "kernel params: Rec.709 maps to gamma 2.4");
       CHECK(g_vig_seen.applyGrain == 0 && g_passes_seen == 0, "grain off: no noise passes");
       // grain is on the GPU too (step 2b): noise passes are planned
-      r.defs[KF_GRAIN_ON].u.bd.value = 1; r.defs[KF_GRAIN_AMOUNT].u.fs_d.value = 1.0; r.defs[KF_GRAIN_SIZE].u.fs_d.value = 40; r.defs[KF_GRAIN_ROUGHNESS].u.fs_d.value = 0.5; r.defs[KF_GRAIN_COLOR].u.fs_d.value = 0.5;
+      r.defs[KF_GRAIN_ON].u.bd.value = 1; r.defs[KF_GRAIN_AMOUNT].u.fs_d.value = (1.0) * ui_scale(KF_GRAIN_AMOUNT); r.defs[KF_GRAIN_SIZE].u.fs_d.value = (40) * ui_scale(KF_GRAIN_SIZE); r.defs[KF_GRAIN_ROUGHNESS].u.fs_d.value = (0.5) * ui_scale(KF_GRAIN_ROUGHNESS); r.defs[KF_GRAIN_COLOR].u.fs_d.value = (0.5) * ui_scale(KF_GRAIN_COLOR);
       g_vig_calls = 0; g_gpu_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
       CHECK(g_vig_calls == 1 && g_gpu_calls == 0 && g_vig_seen.applyGrain == 1 && g_vig_seen.gColor == 1, "grain on: still the whole frame on the GPU, colour grain planned");
       CHECK(g_passes_seen == 4 * 2 * 2, "grain plan: 4 layers x (fine + coarse) x (horizontal + vertical blur)");
@@ -366,19 +473,19 @@ int main() {
       r.defs[KF_LENS_ON].u.bd.value = 1; g_vig_calls = 0; g_gpu_calls = 0; g_plan_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
       CHECK(g_vig_calls == 1 && g_plan_calls == 0 && g_gpu_calls == 0, "lens on with amount 0: still the light whole-frame path");
       // lens with an amount: heavy chain, whole frame on the GPU
-      r.defs[KF_LENS_AMOUNT].u.fs_d.value = 0.4; g_vig_calls = 0; g_gpu_calls = 0; g_plan_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
+      r.defs[KF_LENS_AMOUNT].u.fs_d.value = (0.4) * ui_scale(KF_LENS_AMOUNT); g_vig_calls = 0; g_gpu_calls = 0; g_plan_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
       CHECK(g_plan_calls == 1 && g_vig_calls == 0 && g_gpu_calls == 0 && g_plan_ops >= 2, "lens on: whole frame on the GPU through the kernel list (no CPU stage)");
       CHECK(g_has_cur == 1 && g_apply_vig_seen == 0, "heavy chain: frame kernel reads the working buffer, vignette is inside the chain");
       g_groups = KF_GRP_BLUR | KF_GRP_EFF; g_vig_calls = 0; g_gpu_calls = 0; g_plan_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
       CHECK(g_plan_calls == 0 && g_gpu_calls == 1, "lens kernel group missing: falls back to the CPU-stage GPU path");
       g_groups = 7;
-      r.defs[KF_LB_ON].u.bd.value = 1; r.defs[KF_LB_AMOUNT].u.fs_d.value = 1.0; r.defs[KF_BLOOM_ON].u.bd.value = 1; r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = 1.0;
+      r.defs[KF_LB_ON].u.bd.value = 1; r.defs[KF_LB_AMOUNT].u.fs_d.value = (1.0) * ui_scale(KF_LB_AMOUNT); r.defs[KF_BLOOM_ON].u.bd.value = 1; r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = (1.0) * ui_scale(KF_BLOOM_INTENSITY);
       g_plan_calls = 0; g_gpu_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
       CHECK(g_plan_calls == 1 && g_gpu_calls == 0, "lens blur + bloom + lens: one heavy plan");
-      r.defs[KF_LB_ON].u.bd.value = 0; r.defs[KF_BLOOM_ON].u.bd.value = 0; r.defs[KF_LENS_AMOUNT].u.fs_d.value = 0;
+      r.defs[KF_LB_ON].u.bd.value = 0; r.defs[KF_BLOOM_ON].u.bd.value = 0; r.defs[KF_LENS_AMOUNT].u.fs_d.value = (0) * ui_scale(KF_LENS_AMOUNT);
       r.defs[KF_LENS_ON].u.bd.value = 0;
       r.defs[KF_SHOW_ZONES].u.bd.value = 1; g_vig_calls = 0; g_gpu_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 0, 0, GW, GH, 16);
-      CHECK(g_vig_calls == 0 && g_gpu_calls == 1, "Show Zones (burned in) uses the CPU-stage path");
+      CHECK(g_vig_calls == 1 && g_gpu_calls == 0, "AE guides never force GPU to CPU fallback");
       r.defs[KF_SHOW_ZONES].u.bd.value = 0; g_vig_calls = 0; g_gpu_calls = 0; run_smart(r, ga.data(), gd.data(), 0, 20, 10, 20, 10, 16);
       CHECK(g_vig_calls == 0 && g_gpu_calls == 1, "cropped output (different area) uses the CPU-stage path");
       g_smart_cmd = PF_Cmd_SMART_RENDER; g_what_gpu = PF_GPU_Framework_NONE; g_fmt = PF_PixelFormat_ARGB128; }
@@ -386,17 +493,24 @@ int main() {
     // ---- Premiere GPU bridge: the values path must give exactly what the After Effects path gives ----
     {
         const int W = 64, H = 36;
+    CHECK(read_slider(KF_MIX, 50)==0.5f && read_slider(KF_GRAIN_AMOUNT,30)==0.30f &&
+          read_slider(KF_VIG_ZONE_START,35)==0.35f && read_slider(KF_BLOOM_RADIUS,1.4)==1.4f &&
+          read_slider(KF_VIG_AMOUNT,-1)==-1 && read_slider(KF_LENS_ZOOM,100)==1,
+          "UI units: percent, radius, stops and zoom");
+    CHECK(fabs(read_slider(KF_GRAIN_SIZE,1)*std::hypot(1920.,1080.)/1600.-1)<0.00001 &&
+          fabs(read_slider(KF_CA_AMOUNT,1)*std::hypot(1920.,1080.)/2000.-1)<0.00001,
+          "HD pixel controls match the actual diagonal");
         std::vector<float> dummy((size_t)W * H * 4, 0.f);
         static Run r; setup(r, W, H, dummy.data(), dummy.data(), W * 16, 0.6, 0.4, 0.4);
-        r.defs[KF_LENS_ON].u.bd.value = 1; r.defs[KF_LENS_AMOUNT].u.fs_d.value = 0.3; r.defs[KF_LENS_AUTOZOOM].u.bd.value = 1;
-        r.defs[KF_CA_ON].u.bd.value = 1; r.defs[KF_CA_AMOUNT].u.fs_d.value = 0.5; r.defs[KF_CA_BLUR].u.fs_d.value = 0.2;
-        r.defs[KF_LB_ON].u.bd.value = 1; r.defs[KF_LB_TYPE].u.pd.value = 3; r.defs[KF_LB_AMOUNT].u.fs_d.value = 0.7;
+        r.defs[KF_LENS_ON].u.bd.value = 1; r.defs[KF_LENS_AMOUNT].u.fs_d.value = (0.3) * ui_scale(KF_LENS_AMOUNT); r.defs[KF_LENS_AUTOZOOM].u.bd.value = 1;
+        r.defs[KF_CA_ON].u.bd.value = 1; r.defs[KF_CA_AMOUNT].u.fs_d.value = (0.5) * ui_scale(KF_CA_AMOUNT); r.defs[KF_CA_BLUR].u.fs_d.value = (0.2) * ui_scale(KF_CA_BLUR);
+        r.defs[KF_LB_ON].u.bd.value = 1; r.defs[KF_LB_TYPE].u.pd.value = 3; r.defs[KF_LB_AMOUNT].u.fs_d.value = (0.7) * ui_scale(KF_LB_AMOUNT);
         r.defs[KF_LB_ANGLE].u.ad.value = (PF_Fixed)(35.0 * 65536.0);
-        r.defs[KF_BLOOM_ON].u.bd.value = 1; r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = 0.8; r.defs[KF_BLOOM_THRESHOLD].u.fs_d.value = 0.5;
-        r.defs[KF_BLOOM_RADIUS].u.fs_d.value = 4; r.defs[KF_BLOOM_BLUR].u.fs_d.value = 1; r.defs[KF_BLOOM_STRETCH].u.fs_d.value = 0.4;
+        r.defs[KF_BLOOM_ON].u.bd.value = 1; r.defs[KF_BLOOM_INTENSITY].u.fs_d.value = (0.8) * ui_scale(KF_BLOOM_INTENSITY); r.defs[KF_BLOOM_THRESHOLD].u.fs_d.value = (0.5) * ui_scale(KF_BLOOM_THRESHOLD);
+        r.defs[KF_BLOOM_RADIUS].u.fs_d.value = (4) * ui_scale(KF_BLOOM_RADIUS); r.defs[KF_BLOOM_BLUR].u.fs_d.value = (1) * ui_scale(KF_BLOOM_BLUR); r.defs[KF_BLOOM_STRETCH].u.fs_d.value = (0.4) * ui_scale(KF_BLOOM_STRETCH);
         r.defs[KF_BLOOM_STRETCH_ANGLE].u.ad.value = (PF_Fixed)(20.0 * 65536.0);
-        r.defs[KF_HAL_ON].u.bd.value = 1; r.defs[KF_HAL_INTENSITY].u.fs_d.value = 0.6; r.defs[KF_HAL_THRESHOLD].u.fs_d.value = 0.6; r.defs[KF_HAL_RADIUS].u.fs_d.value = 3;
-        r.defs[KF_HAL_ZONE_START].u.fs_d.value = 0.2; r.defs[KF_HAL_ZONE_FULL].u.fs_d.value = 0.9;
+        r.defs[KF_HAL_ON].u.bd.value = 1; r.defs[KF_HAL_INTENSITY].u.fs_d.value = (0.6) * ui_scale(KF_HAL_INTENSITY); r.defs[KF_HAL_THRESHOLD].u.fs_d.value = (0.6) * ui_scale(KF_HAL_THRESHOLD); r.defs[KF_HAL_RADIUS].u.fs_d.value = (3) * ui_scale(KF_HAL_RADIUS);
+        r.defs[KF_HAL_ZONE_START].u.fs_d.value = (0.2) * ui_scale(KF_HAL_ZONE_START); r.defs[KF_HAL_ZONE_FULL].u.fs_d.value = (0.9) * ui_scale(KF_HAL_ZONE_FULL);
         r.defs[KF_GRAIN_SEED].u.sd.value = 7;
         const KFInfo ref = info_from(r.ptrs, &r.in);
 
@@ -411,10 +525,10 @@ int main() {
                 else if (k == KF_LB_ANGLE || k == KF_BLOOM_STRETCH_ANGLE || k == KF_HAL_STRETCH_ANGLE) { x.type = 1; x.num = d.u.ad.value / 65536.0; }
                 else if (k == KF_BLOOM_TINT || k == KF_HAL_TINT) {
                     x.type = 3; x.raw = ((unsigned long long)d.u.cd.value.alpha << 24) | (d.u.cd.value.red << 16) | (d.u.cd.value.green << 8) | d.u.cd.value.blue; x.num = (double)x.raw; }
-                else if (k == KF_INPUT_SPACE || k == KF_LENS_EDGE || k == KF_LB_TYPE) { x.type = 3; x.num = d.u.pd.value; x.raw = (unsigned long long)d.u.pd.value; }
+                else if ((k>=KF_STOCK && k<=KF_FORMAT) || k == KF_INPUT_SPACE || k == KF_LENS_EDGE || k == KF_LB_TYPE) { x.type = 3; x.num = d.u.pd.value - 1; x.raw = (unsigned long long)x.num; }
                 else if (k == KF_GRAIN_SEED) { x.type = 3; x.num = d.u.sd.value; x.raw = (unsigned long long)d.u.sd.value; }
                 else if (k == KF_LENS_ON || k == KF_LENS_AUTOZOOM || k == KF_CA_ON || k == KF_LB_ON || k == KF_VIG_ON || k == KF_BLOOM_ON || k == KF_HAL_ON ||
-                         k == KF_GRAIN_ON || k == KF_GRAIN_ANIMATE || k == KF_SHOW_ZONES) { x.type = 1; x.num = d.u.bd.value ? 1.0 : 0.0; }
+                         k == KF_GRAIN_ON || k == KF_GRAIN_ANIMATE || k == KF_COMPARE || k == KF_SHOW_ZONES) { x.type = 1; x.num = d.u.bd.value ? 1.0 : 0.0; }
                 else if (kf_is_group_marker(k)) { x.type = 0; }
                 else { x.type = 1; x.num = d.u.fs_d.value; }
                 v.push_back(x);
@@ -451,7 +565,7 @@ int main() {
           w = v; w[KF_BLOOM_TINT - 1].type = 1;
           CHECK(!kf_prem_prepare(w.data(), (int)w.size(), W, H, 0, 7, f, ps, pl, up), "colour in an unexpected type is refused");
           w = v; w[KF_SHOW_ZONES - 1].num = 1.0;
-          CHECK(!kf_prem_prepare(w.data(), (int)w.size(), W, H, 0, 7, f, ps, pl, up), "Show Zones on is refused (burned-in rings are CPU only)");
+          CHECK(kf_prem_prepare(w.data(), (int)w.size(), W, H, 0, 7, f, ps, pl, up), "Legacy Premiere guides never block GPU planning");
           w = v; w[KF_MIX - 1].type = 0;
           CHECK(!kf_prem_prepare(w.data(), (int)w.size(), W, H, 0, 7, f, ps, pl, up), "missing value is refused");
           CHECK(!kf_prem_prepare(v.data(), (int)v.size(), W, H, 0, 5, f, ps, pl, up), "heavy effects without kernel groups are refused"); }

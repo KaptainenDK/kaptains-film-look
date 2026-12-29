@@ -11,6 +11,9 @@
 #include <thread>
 #include <vector>
 
+#define KF_SHARED(...) __VA_ARGS__
+#include "kf_emulsion.inc"
+#undef KF_SHARED
 namespace kf {
 
 // ------------------------------------------------------------------ threading
@@ -198,8 +201,9 @@ static bool border_inside(int w, int h, float k0, float e0, float z, const Zone&
             float dx = bx - zn.cx, dy = by - zn.cy;
             float d = zn.dist(bx, by);
             float k = k0 * zone_w(d, p.lens_zone), e = e0 * zone_w(d, p.ca_zone);
-            float rz = std::hypot(dx, dy) / R / z;
-            float base = (1.f + k * rz * rz) / z;
+            float yy=dy*(1.f/p.squeeze);
+            float mag=(dx*dx+yy*yy)*(1.f/(R*R*z*z));
+            float base=(1.f+k*mag)*(1.f/z);
             for (int s = -1; s <= 1; ++s) {
                 float f = base * (1.f + e * (float)s);
                 float sx = zn.cx + dx * f, sy = zn.cy + dy * f;
@@ -239,8 +243,9 @@ parallel_for(h, [&](int y) {
             float dx = px - zn.cx, dy = py - zn.cy;
             float d = zn.dist(px, py);
             float k = k0 * zone_w(d, p.lens_zone), e = e0 * zone_w(d, p.ca_zone);
-            float rz = std::hypot(dx, dy) / R / z;
-            float base = (1.f + k * rz * rz) / z;
+            float yy=dy*(1.f/p.squeeze);
+            float mag=(dx*dx+yy*yy)*(1.f/(R*R*z*z));
+            float base=(1.f+k*mag)*(1.f/z);
             float* o = out.px(x, y);
             for (int c = 0; c < 4; ++c) {
                 float f = base * (1.f + e * sgn[c]);
@@ -357,6 +362,22 @@ parallel_for(s.h, [&](int y) { for (int x = 0; x < s.w; ++x) {
 }
 
 // ------------------------------------------------------------------ lens blur (3)
+// Symmetric sunflower aperture. Fixed pairs prevent centroid drift and frame-to-frame shimmer.
+static std::vector<float> pupil_samples() {
+    std::vector<float> xy;
+    xy.reserve(128);
+    for (int j=0; j<32; ++j) {
+        float rad=std::sqrt((j+.5f)/32.f), theta=j*1.94161104f;
+        float x=rad*std::cos(theta), y=rad*std::sin(theta);
+        xy.insert(xy.end(), {x,y,-x,-y});
+    }
+    return xy;
+}
+
+// Only the already defocused field is reconstructed on a coarser grid.
+// Use the original frame coordinates and pupil, including at odd frame sizes.
+static int pupil_stride(float diameter) { return diameter>8.f ? 3 : 1; }
+
 static void lens_blur(Buf& img, const Params& p, const Zone& zn) {
     if (!p.lblur_enable || p.lblur_amount <= 0.f) return;
     const int w = img.w, h = img.h;
@@ -366,8 +387,11 @@ static void lens_blur(Buf& img, const Params& p, const Zone& zn) {
     if (p.lblur_type == LensBlurType::Soft) {
         // blend between a few pre-blurred copies according to the zone weight
         const float smax = p.lblur_amount * 0.005f * diag;
-        Buf b1 = orig, b2 = orig, b3 = orig;
-        gauss_blur_big(b1, smax / 3.f); gauss_blur_big(b2, smax * 2.f / 3.f); gauss_blur_big(b3, smax);
+        bool reduced=diag>=3000 && smax>=3.f && std::min(w,h)>=8;
+        Buf b1=reduced?downsample2(orig):orig, b2=b1,b3=b1;
+        float unit=smax/(reduced?6.f:3.f);
+        gauss_blur_big(b1,unit); gauss_blur_big(b2,unit*2.f); gauss_blur_big(b3,unit*3.f);
+        if(reduced){ b1=upsample_to(b1,w,h); b2=upsample_to(b2,w,h); b3=upsample_to(b3,w,h); }
         const Buf* lv[4] = {&orig, &b1, &b2, &b3};
 parallel_for(h, [&](int y) { for (int x = 0; x < w; ++x) {
                 float f = zone_w(zn.dist(x + 0.5f, y + 0.5f), p.lblur_zone) * 3.f;
@@ -380,6 +404,67 @@ parallel_for(h, [&](int y) { for (int x = 0; x < w; ++x) {
     }
 
     const float Lmax = p.lblur_amount * 0.01f * diag;
+    if (p.lblur_type==LensBlurType::Bokeh || p.lblur_type==LensBlurType::SwirlBokeh || p.lblur_type==LensBlurType::PortraitSwirl) {
+        const auto kw=pupil_samples();
+        const bool portrait=p.lblur_type==LensBlurType::PortraitSwirl;
+        const bool swirl=portrait || p.lblur_type==LensBlurType::SwirlBokeh;
+        const Buf m1=downsample2(downsample2(orig)), m2=downsample2(downsample2(m1)), m3=downsample2(downsample2(m2));
+        const Buf* mip[]={&orig,&m1,&m2,&m3};
+        const int stride=pupil_stride(Lmax);
+        Buf field(stride>1?(w+stride-1)/stride:1,stride>1?(h+stride-1)/stride:1,4);
+        auto render_pupil=[&](Buf& dst, int step){
+        parallel_for(dst.h,[&](int y){ for(int x=0;x<dst.w;++x) {
+            using std::min; using std::max;
+            float px=(x+.5f)*step, py=(y+.5f)*step, dx=px-zn.cx, dy=py-zn.cy;
+            float dist=portrait ? zn.dist(zn.cx+1.23f*dx,zn.cy+.52f*dy) : zn.dist(px,py);
+            float L=Lmax*zone_w(dist,p.lblur_zone);
+            float wide[4]={}, t=0.f;
+            if (step==1 && stride>1 && L>8.f) {
+                sample_bilinear(field,px/stride,py/stride,wide);
+                if (L>=14.f) { std::copy(wide,wide+4,dst.px(x,y)); continue; }
+                t=(L-8.f)/6.f; t=t*t*(3.f-2.f*t);
+            }
+            if (L<.4f) {
+                if(step>1) sample_bilinear(orig,px,py,dst.px(x,y));
+                continue;
+            }
+            float r=std::sqrt(dx*dx+dy*dy);
+            float rx=r>.001f?dx/r:1.f, ry=r>.001f?dy/r:0.f;
+            float acc[4]={};
+            // Blend filtered sources through the focus transition to suppress isolated tap images.
+            float scale=1.f;
+            int level=0;
+            while (level<2 && L>16.f*scale) { ++level; scale*=4.f; }
+            float blend=min(1.f,max(0.f,(L/scale-5.f)/11.f));
+            blend=blend*blend*(3.f-2.f*blend);
+            float edge=swirl ? min(1.f,2.25f*r/diag) : 0.f;
+            edge=edge*edge*(3.f-2.f*edge);
+            if (!swirl) { rx=1.f; ry=0.f; }
+            float ws=0.f;
+            for (int j=0;j<128;j+=2) {
+                float u=kw[j], v=kw[j+1];
+                // Off-axis pupil narrows radially and tapers at both ends.
+                float a=u*(1.f-.61f*edge)*(1.f-.4f*edge*v*v)*L*.5f;
+                float b=v*(1.f+.52f*edge)*L*.5f;
+                float sx=(px+rx*a-ry*b)/scale, sy=(py+ry*a+rx*b)/scale;
+                float q[4],lo[4];
+                sample_bilinear(*mip[level],sx,sy,q);
+                if (blend>0.f) {
+                    sample_bilinear(*mip[level+1],sx*.25f,sy*.25f,lo);
+                    for(int k=0;k<4;++k) q[k]=lerpf(q[k],lo[k],blend);
+                }
+                float hi=min(1.f,max(0.f,(max(q[0],max(q[1],q[2]))-.32f)*1.47f));
+                float wt=1.f+3.f*hi*hi;
+                ws+=wt;
+                for(int k=0;k<4;++k) acc[k]+=wt*q[k];
+            }
+            for(int k=0;k<4;++k) dst.px(x,y)[k]=lerpf(acc[k]/ws,wide[k],t);
+        }});
+        };
+        if(stride>1) render_pupil(field,stride);
+        render_pupil(img,1);
+        return;
+    }
     const float ang = p.lblur_angle * kPi / 180.f, dcs = std::cos(ang), dsn = std::sin(ang);
 parallel_for(h, [&](int y) { for (int x = 0; x < w; ++x) {
             float px = x + 0.5f, py = y + 0.5f;
@@ -429,14 +514,16 @@ parallel_for(h, [&](int y) { for (int x = 0; x < w; ++x) {
 
 // ------------------------------------------------------------------ glow (5 + 6)
 // Soft-knee highlight extraction -> RGB (c = 3)
-static Buf highlight_mask(const Buf& img, float threshold) {
+static Buf highlight_mask(const Buf& img, float threshold, bool film) {
     Buf m(img.w, img.h, 3);
     const float knee = 0.12f;
 parallel_for(img.h, [&](int y) { for (int x = 0; x < img.w; ++x) {
             const float* ip = img.px(x, y);
             float* mp = m.px(x, y);
+            // Reflected exposure is driven mainly by the red and green layers.
+            float energy=.5f*ip[0]+.45f*ip[1]+.05f*ip[2];
             for (int c = 0; c < 3; ++c) {
-                float v = ip[c] - threshold;
+                float v = (film?energy:ip[c]) - threshold;
                 mp[c] = v <= -knee ? 0.f : (v < knee ? (v + knee) * (v + knee) / (4.f * knee) : v);
             }
         } });
@@ -444,7 +531,7 @@ parallel_for(img.h, [&](int y) { for (int x = 0; x < img.w; ++x) {
 }
 
 // Multi-scale glow: sum of gaussians whose widths double per level, up to `radius_px`.
-static Buf glow(const Buf& mask, float radius_px) {
+static Buf glow(const Buf& mask, float radius_px,float red) {
     int levels = (int)std::ceil(std::log2(std::max(radius_px, 1.5f) / 1.5f));
     levels = std::min(std::max(levels, 0), 10);
     std::vector<Buf> pyr;
@@ -460,25 +547,28 @@ static Buf glow(const Buf& mask, float radius_px) {
     for (auto& v : acc.d) v *= wgt[n - 1];
     for (int i = n - 2; i >= 0; --i) {
         Buf up = upsample_to(acc, pyr[i].w, pyr[i].h);
-        parallel_for((long)up.d.size(), [&](long j) { up.d[j] += wgt[i] * pyr[i].d[j]; });
+        parallel_for((long)up.d.size(), [&](long j) { up.d[j] = up.d[j]*(j%3==0?1.f:1.f-.52f*red)+wgt[i]*pyr[i].d[j]; });
         acc = std::move(up);
     }
     return acc;
 }
 
 static void add_glow(Buf& img, float threshold, float intensity, float radius_pct, const float tint[3],
-                     float blur, float stretch, float stretch_angle, const ZoneRange& zone, const Zone& zn) {
+                     float blur, float stretch, float stretch_angle, const ZoneRange& zone, const Zone& zn,float edge=0,float red=0) {
     if (intensity == 0.f) return;
     const float diag = std::hypot((float)img.w, (float)img.h);
     const float radius_px = std::max(radius_pct * 0.01f * diag, 1.5f);
-    Buf g = glow(highlight_mask(img, threshold), radius_px);
+    bool halfRes=diag>=3000 && radius_px>=6 && std::min(img.w,img.h)>=8;
+    Buf mask=highlight_mask(img,threshold,edge>0||red>0);
+    Buf g = halfRes ? upsample_to(glow(downsample2(mask),radius_px*.5f,red),img.w,img.h)
+                    : glow(mask,radius_px,red);
     if (blur > 0.f) gauss_blur_big(g, blur * 0.01f * diag);
     if (stretch > 0.f) directional_blur_buf(g, stretch_angle, stretch * 6.f * radius_px);
 parallel_for(img.h, [&](int y) { for (int x = 0; x < img.w; ++x) {
             float wz = zone_w(zn.dist(x + 0.5f, y + 0.5f), zone);
             float* ip = img.px(x, y);
             const float* gp = g.px(x, y);
-            for (int c = 0; c < 3; ++c) ip[c] += gp[c] * intensity * tint[c] * wz;
+            for (int c = 0; c < 3; ++c) ip[c] += std::max(0.f,gp[c]-edge*mask.px(x,y)[c]) * intensity * tint[c] * wz;
         } });
 }
 
@@ -507,19 +597,28 @@ parallel_for(h, [&](int y) { for (int x = 0; x < w; ++x) out[(size_t)y * w + x] 
     float sumsq = 0.f; for (float v : k) sumsq += v * v;
     const float norm = 1.f / sumsq;               // std after 2D separable blur = sumsq
     const int pw = w + 2 * r, ph = h + 2 * r;
-    std::vector<float> pad((size_t)pw * ph), hb((size_t)w * ph);
-parallel_for(ph, [&](int y) { for (int x = 0; x < pw; ++x)
-            pad[(size_t)y * pw + x] = gauss_noise((uint32_t)(x - r + 100000), (uint32_t)(y - r + 100000), seed); });
-parallel_for(ph, [&](int y) { for (int x = 0; x < w; ++x) {
-            float acc = 0.f;
-            for (int i = -r; i <= r; ++i) acc += k[i + r] * pad[(size_t)y * pw + (x + r + i)];
-            hb[(size_t)y * w + x] = acc;
-        } });
-parallel_for(h, [&](int y) { for (int x = 0; x < w; ++x) {
-            float acc = 0.f;
-            for (int j = -r; j <= r; ++j) acc += k[j + r] * hb[(size_t)(y + r + j) * w + x];
-            out[(size_t)y * w + x] = acc * norm;
-        } });
+    // One padded row per worker instead of a whole extra padded frame.
+    // Accumulate taps in the original order, processing adjacent pixels together.
+    std::vector<float> hb((size_t)w * ph);
+    parallel_for(ph, [&](int y) {
+        std::vector<float> pad(pw);
+        for (int x = 0; x < pw; ++x)
+            pad[x] = gauss_noise((uint32_t)(x - r + 100000), (uint32_t)(y - r + 100000), seed);
+        float* row = hb.data() + (size_t)y * w;
+        for (int i = 0; i <= 2*r; ++i) {
+            const float weight = k[i];
+            for (int x = 0; x < w; ++x) row[x] += weight * pad[x+i];
+        }
+    });
+    parallel_for(h, [&](int y) {
+        float* row = out.data() + (size_t)y * w;
+        for (int j = 0; j <= 2*r; ++j) {
+            const float* src = hb.data() + (size_t)(y+j) * w;
+            const float weight = k[j];
+            for (int x = 0; x < w; ++x) row[x] += weight * src[x];
+        }
+        for (int x = 0; x < w; ++x) row[x] *= norm;
+    });
     return out;
 }
 
@@ -535,6 +634,22 @@ static void grain(Buf& img, const Params& p, const Zone& zn) {
     const uint32_t base_seed = (uint32_t)p.grain_seed * 7919u + (p.grain_animate ? (uint32_t)p.frame * 104729u : 0u);
     const float amp0 = p.grain_amount * 0.05f;
 
+    if(p.emulsion) {
+        const float freq=std::round(65536.f/(5.f*size_px))/65536.f, fine=std::sqrt(1.f-rough), coarse=std::sqrt(rough);
+        const float ws=std::sqrt(1.f-col), wi=std::sqrt(col);
+        parallel_for(h,[&](int y){for(int x=0;x<w;++x){
+            float* m=img.px(x,y);
+            float l=clampf(srgb_encode(std::max(0.f,.2126f*m[0]+.7152f*m[1]+.0722f*m[2])),0.f,1.f);
+            float amp=amp0*lerpf(1.f,4.f*l*(1.f-l),bias)*zone_w(zn.dist(x+.5f,y+.5f),p.grain_zone)
+                      *em_tone(l,p.shadow,p.middle,p.light);
+            float a=ws*em_layer(x,y,freq,base_seed,fine,coarse,p.grain_peak_control);
+            for(unsigned c=0;c<3;c++){
+                float n=a+(col>.001f?wi*em_field(x,y,freq,base_seed+(c+1)*3571u):0.f);
+                m[c]=std::max(0.f,srgb_decode(srgb_encode(m[c])+amp*em_soft_peak(n,p.grain_peak_control)));
+            }
+        }});
+        return;
+    }
     auto layered = [&](uint32_t id) {
         std::vector<float> a = noise_field(w, h, base_seed * 31u + id * 2u, sig_f);
         if (rough > 0.001f) {
@@ -659,7 +774,12 @@ void process(const Buf& in, Buf& out, const Params& p) {
                  p.bloom_blur, p.bloom_stretch, p.bloom_stretch_angle, p.bloom_zone, zn);              // 5
     if (p.halation_enable)
         add_glow(cur, p.halation_threshold, p.halation_intensity, p.halation_radius, p.halation_tint,
-                 p.halation_blur, p.halation_stretch, p.halation_stretch_angle, p.halation_zone, zn);  // 6
+                 p.halation_blur, p.halation_stretch, p.halation_stretch_angle, p.halation_zone, zn,p.haloEdge,p.haloRed);  // 6
+    if(p.response) parallel_for(cur.h,[&](int y){for(int x=0;x<cur.w;x++){
+        float* m=cur.px(x,y);
+        float l=.2126f*m[0]+.7152f*m[1]+.0722f*m[2];
+        for(int c=0;c<3;c++) m[c]=em_response(m[c],l,p.shoulder,p.toe,p.contrast,p.saturation,p.density,p.shift,p.fade,1.f-c);
+    }});
     if (p.grain_enable) grain(cur, p, zn);                                       // 7
 
     if (p.mix < 1.f) {

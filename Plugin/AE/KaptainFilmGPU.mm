@@ -7,6 +7,7 @@
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include <new>
+#include <mutex>
 #include <cstring>
 #include <algorithm>
 
@@ -33,8 +34,13 @@ struct KFCopyParams { uint32_t width, height, srcPitch, dstPitch; };   // same l
 struct KFMetalData {
     id<MTLComputePipelineState> copy_pipeline;
     id<MTLComputePipelineState> frame_pipeline;
-    id<MTLComputePipelineState> noise_direct, noise_h, noise_v;
-    id<MTLComputePipelineState> h2f, f2h;               // Premiere 16-bit float frames <-> float4 working frames
+    id<MTLComputePipelineState> noise_direct, noise_h, noise_v, noise_tile;
+    // At most one idle scratch set per device. Concurrent frames borrow
+    // disjoint sets and never wait for another command buffer to finish.
+    std::mutex guard;
+    std::vector<id<MTLBuffer>> spare;
+    id<MTLCommandQueue> spareQueue=nil;
+    id<MTLComputePipelineState> h2f, f2h, final_half;               // Premiere 16-bit float frames <-> float4 working frames
     id<MTLComputePipelineState> heavy[KF_K_COUNT];     // nil when the group failed to compile
     unsigned groups;                                   // KF_GRP_* bits that are fully usable
 };
@@ -48,7 +54,12 @@ static const struct { const char* name; unsigned group; } kHeavyKernels[KF_K_COU
 static void build_heavy_group(id<MTLDevice> device, KFMetalData* d, unsigned group, const char* text, const char* label)
 {
     NSError* error = nil;
-    id<MTLLibrary> lib = [device newLibraryWithSource:heavy_source(text) options:nil error:&error];
+    MTLCompileOptions* opts=[MTLCompileOptions new];
+    if(group==KF_GRP_GEO) {
+        if (@available(macOS 15.0, *)) opts.mathMode=MTLMathModeSafe;
+        else opts.fastMathEnabled=NO;
+    }
+    id<MTLLibrary> lib = [device newLibraryWithSource:heavy_source(text) options:opts error:&error];
     if (!lib) { NSLog(@"KaptainsFilmLook GPU: kernel group %s did not compile: %@", label, error.localizedDescription); return; }
     bool all = true;
     for (int k = 0; k < KF_K_COUNT; ++k) {
@@ -85,7 +96,9 @@ void* kf_gpu_make_data(void* mtl_device)
         KFMetalData* d = new (std::nothrow) KFMetalData();
         if (!d) return nullptr;
         d->copy_pipeline = pc; d->frame_pipeline = pf;
+        d->noise_tile = make("KFNoiseTile");
         d->noise_direct = nd; d->noise_h = nh; d->noise_v = nv;
+        d->final_half = make("KFFrameToHalf");
         d->h2f = make("KFHalfToFloat"); d->f2h = make("KFFloatToHalf");     // only Premiere 16-bit frames need these
         d->groups = 0;
         build_heavy_group(device, d, KF_GRP_GEO, kKFGeoMSL, "lens/CA");
@@ -175,8 +188,6 @@ PF_Err kf_gpu_render(PF_InData* in_data, PF_OutData* out_data, PF_SmartRenderExt
     if (!md) return PF_Err_INTERNAL_STRUCT_DAMAGED;
 
     PF_Err err = PF_Err_NONE;
-    static bool logged_first = false;
-    if (!logged_first) { logged_first = true; NSLog(@"KaptainsFilmLook GPU: first frame rendered through the Metal path"); }
     KF_POOL {
         PF_GPUDeviceSuite1* gs = nullptr;
         if (in_data->pica_basicP->AcquireSuite(kPFGPUDeviceSuite, kPFGPUDeviceSuiteVersion1, (const void**)&gs) != 0 || !gs)
@@ -229,14 +240,10 @@ static void dispatch2d(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineSt
 
 // The whole frame on the GPU. Shared by After Effects (kf_gpu_render_frame) and Premiere (KaptainFilmPremiere.mm).
 int kf_gpu_exec(void* data, void* mtl_device, void* mtl_queue, void* src_mem, void* dst_mem, KFGpuFrameParams params,
-                const std::vector<KFGpuPass>& passes, const KFPlan* plan, int half_pixels)
+                const std::vector<KFGpuPass>& passes, const KFPlan* plan, int half_pixels, bool hostQueue)
 {
-    const KFMetalData* md = static_cast<const KFMetalData*>(data);
+    KFMetalData* md = static_cast<KFMetalData*>(data);
     if (!md) return 2;
-    static bool logged_first = false;
-    if (!logged_first) { logged_first = true; NSLog(@"KaptainsFilmLook GPU: first frame rendered fully on the GPU (frame kernel)"); }
-    static bool logged_heavy = false;
-    if (plan && !logged_heavy) { logged_heavy = true; NSLog(@"KaptainsFilmLook GPU: first frame with heavy effects rendered fully on the GPU (%d launches)", (int)plan->ops.size()); }
     int rc = 0;
     KF_POOL {
         id<MTLDevice> device = (__bridge id<MTLDevice>)mtl_device;
@@ -247,16 +254,37 @@ int kf_gpu_exec(void* data, void* mtl_device, void* mtl_queue, void* src_mem, vo
         const NSUInteger W = params.width, H = params.height;
         if (W == 0 || H == 0) return 0;
 
+        std::vector<id<MTLBuffer>> idle, used;
+        {
+            std::lock_guard<std::mutex> lock(md->guard);
+            // Only reuse in-flight private buffers on the same ordered queue.
+            if(!md->spareQueue || md->spareQueue==queue) idle.swap(md->spare);
+            else md->spare.clear();
+            md->spareQueue=nil;
+        }
+        NSUInteger held=0;
+        auto scratch = [&](NSUInteger length) -> id<MTLBuffer> {
+            id<MTLBuffer> b=nil;
+            auto best=idle.end();
+            for(auto it=idle.begin();it!=idle.end();++it){
+                if([*it length]>=length && (best==idle.end() || [*it length]<[*best length]))best=it;
+            }
+            if(best!=idle.end()){ b=*best; idle.erase(best); }
+            else b=[device newBufferWithLength:length options:MTLResourceStorageModePrivate];
+            if(b && b.length<=1024ull*1024*1024-held){used.push_back(b);held+=b.length;}
+            return b;
+        };
         // Premiere 16-bit float frames: convert to a float4 working frame first and back at the end
         id<MTLBuffer> frame_in = src, frame_out = dst, tmp_in = nil, tmp_out = nil;
         const unsigned real_src_pitch = params.srcPitch, real_dst_pitch = params.dstPitch;
+        const bool directHalf = half_pixels && md->final_half != nil;
         if (half_pixels) {
             if (!md->h2f || !md->f2h) return 2;
-            tmp_in = [device newBufferWithLength:W * H * 16 options:MTLResourceStorageModePrivate];
-            tmp_out = [device newBufferWithLength:W * H * 16 options:MTLResourceStorageModePrivate];
+            tmp_in = scratch(W * H * 16);
+            tmp_out = directHalf ? dst : scratch(W * H * 16);
             if (!tmp_in || !tmp_out) return 1;
             frame_in = tmp_in; frame_out = tmp_out;
-            params.srcPitch = (unsigned)W; params.dstPitch = (unsigned)W;
+            params.srcPitch = (unsigned)W; params.dstPitch = directHalf ? real_dst_pitch : (unsigned)W;
         }
 
         // noise field buffers (GPU only): 0 = shared, 1..3 = independent R, G, B. Unused ones are bound to the source as a dummy.
@@ -264,8 +292,8 @@ int kf_gpu_exec(void* data, void* mtl_device, void* mtl_queue, void* src_mem, vo
         int max_rows = 0;
         for (const KFGpuPass& p : passes) { if (p.kernel == 1) max_rows = std::max(max_rows, p.hb_rows); }
         for (const KFGpuPass& p : passes)
-            if (fields[p.layer] == frame_in) fields[p.layer] = [device newBufferWithLength:W * H * sizeof(float) options:MTLResourceStorageModePrivate];
-        id<MTLBuffer> hb = max_rows > 0 ? [device newBufferWithLength:W * (NSUInteger)max_rows * sizeof(float) options:MTLResourceStorageModePrivate] : nil;
+            if (fields[p.layer] == frame_in) fields[p.layer] = scratch(W * H * sizeof(float));
+        id<MTLBuffer> hb = max_rows > 0 ? scratch(W * (NSUInteger)max_rows * sizeof(float)) : nil;
         for (int k = 0; k < 4; ++k) if (!fields[k]) return 1;
         if (max_rows > 0 && !hb) return 1;
 
@@ -274,14 +302,16 @@ int kf_gpu_exec(void* data, void* mtl_device, void* mtl_queue, void* src_mem, vo
         if (plan) {
             work.assign(plan->bufs.size(), nil);
             for (size_t i = 2; i < plan->bufs.size(); ++i) {
-                work[i] = [device newBufferWithLength:(NSUInteger)plan->bufs[i].w * plan->bufs[i].h * 16 options:MTLResourceStorageModePrivate];
+                work[i] = scratch((NSUInteger)plan->bufs[i].w * plan->bufs[i].h * 16);
                 if (!work[i]) return 1;
             }
             for (const KFOp& o : plan->ops) if (!md->heavy[o.kernel]) return 2;
         }
 
+        idle.clear();
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (!cb || !enc) return 2;
         if (half_pixels) {
             KFCopyParams cp = {(uint32_t)W, (uint32_t)H, real_src_pitch, (uint32_t)W};
             [enc setComputePipelineState:md->h2f];
@@ -307,44 +337,62 @@ int kf_gpu_exec(void* data, void* mtl_device, void* mtl_queue, void* src_mem, vo
         }
         for (const KFGpuPass& p : passes) {
             KFGpuNoiseParams np = p.np;
-            id<MTLBuffer> kwb = p.kw.empty() ? nil : [device newBufferWithBytes:p.kw.data() length:p.kw.size() * sizeof(float) options:MTLResourceStorageModeShared];
+            auto bindWeights = [&](NSUInteger slot) {
+                NSUInteger size=p.kw.size()*sizeof(float);
+                if(size<=4096){[enc setBytes:p.kw.data() length:size atIndex:slot];return true;}
+                id<MTLBuffer> weights=[device newBufferWithBytes:p.kw.data() length:size options:MTLResourceStorageModeShared];
+                if(!weights)return false;
+                [enc setBuffer:weights offset:0 atIndex:slot];return true;
+            };
             if (p.kernel == 0) {
                 [enc setComputePipelineState:md->noise_direct];
                 [enc setBuffer:fields[p.layer] offset:0 atIndex:0];
                 [enc setBytes:&np length:sizeof np atIndex:2];
                 dispatch2d(enc, md->noise_direct, np.width, np.height);
             } else if (p.kernel == 1) {
-                [enc setComputePipelineState:md->noise_h];
+                const bool tile=np.radius<=256 && md->noise_tile && md->noise_tile.maxTotalThreadsPerThreadgroup>=256;
+                [enc setComputePipelineState:(tile ? md->noise_tile : md->noise_h)];
                 [enc setBuffer:hb offset:0 atIndex:0];
-                [enc setBuffer:kwb offset:0 atIndex:1];
+                if(!bindWeights(1)){[enc endEncoding];return 1;}
                 [enc setBytes:&np length:sizeof np atIndex:2];
-                dispatch2d(enc, md->noise_h, np.width, (NSUInteger)p.hb_rows);
+                if(tile)[enc dispatchThreadgroups:MTLSizeMake((np.width+255)/256,p.hb_rows,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+                else dispatch2d(enc, md->noise_h, np.width, (NSUInteger)p.hb_rows);
             } else {
                 [enc setComputePipelineState:md->noise_v];
                 [enc setBuffer:fields[p.layer] offset:0 atIndex:0];
                 [enc setBuffer:hb offset:0 atIndex:1];
                 [enc setBytes:&np length:sizeof np atIndex:2];
-                [enc setBuffer:kwb offset:0 atIndex:3];
+                if(!bindWeights(3)){[enc endEncoding];return 1;}
                 dispatch2d(enc, md->noise_v, np.width, np.height);
             }
         }
-        [enc setComputePipelineState:md->frame_pipeline];
+        id<MTLComputePipelineState> finalPipeline = directHalf ? md->final_half : md->frame_pipeline;
+        [enc setComputePipelineState:finalPipeline];
         [enc setBuffer:frame_in offset:0 atIndex:0];
         [enc setBuffer:frame_out offset:0 atIndex:1];
         [enc setBytes:&params length:sizeof params atIndex:2];
         for (int k = 0; k < 4; ++k) [enc setBuffer:fields[k] offset:0 atIndex:3 + k];
         [enc setBuffer:(plan ? work[plan->cur] : frame_in) offset:0 atIndex:7];
-        dispatch2d(enc, md->frame_pipeline, W, H);
-        if (half_pixels) {
+        dispatch2d(enc, finalPipeline, W, H);
+        if (half_pixels && !directHalf) {
             KFCopyParams cp = {(uint32_t)W, (uint32_t)H, (uint32_t)W, real_dst_pitch};
             [enc setComputePipelineState:md->f2h];
             [enc setBuffer:tmp_out offset:0 atIndex:0]; [enc setBuffer:dst offset:0 atIndex:1]; [enc setBytes:&cp length:sizeof cp atIndex:2];
             dispatch2d(enc, md->f2h, W, H);
         }
         [enc endEncoding];
+        // Native Adobe GPU calls submit to Adobe's queue. Metal retains resources
+        // through completion. CPU readback and independent callers must still wait.
         [cb commit];
-        [cb waitUntilCompleted];
+        if (!hostQueue) [cb waitUntilCompleted];
         if (cb.error) { NSLog(@"KaptainsFilmLook GPU: frame failed: %@", cb.error.localizedDescription); rc = 2; }
+        if(!rc && (hostQueue || cb.status==MTLCommandBufferStatusCompleted)){
+            std::lock_guard<std::mutex> lock(md->guard);
+            if(md->spare.empty()){
+                md->spare.swap(used);
+                md->spareQueue=hostQueue ? queue : nil;
+            }
+        }
     }
     return rc;
 }
@@ -369,6 +417,39 @@ PF_Err kf_gpu_render_frame(PF_InData* in_data, PF_OutData*, PF_SmartRenderExtra*
     if (err) return err;
     params.width = (unsigned)out_w->width; params.height = (unsigned)out_w->height;
     params.srcPitch = (unsigned)(in_w->rowbytes / 16); params.dstPitch = (unsigned)(out_w->rowbytes / 16);
-    const int rc = kf_gpu_exec(data, info.devicePV, info.command_queuePV, src_mem, dst_mem, params, passes, plan, 0);
+    const int rc = kf_gpu_exec(data, info.devicePV, info.command_queuePV, src_mem, dst_mem, params, passes, plan, 0, true);
     return rc == 0 ? PF_Err_NONE : (rc == 1 ? PF_Err_OUT_OF_MEMORY : PF_Err_INTERNAL_STRUCT_DAMAGED);
+}
+
+// Premiere's ordinary render callback provides host memory, not MTLBuffers.
+// Keep the original frame untouched until the command buffer completes successfully.
+bool kf_metal_host_frame(const PF_EffectWorld* src, PF_EffectWorld* dst, KFGpuFrameParams fp,
+                         const std::vector<KFGpuPass>& passes, const KFPlan* plan)
+{
+    @autoreleasepool {
+        struct Context {
+            id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+            id<MTLCommandQueue> queue = [device newCommandQueue];
+            void* data = kf_gpu_make_data((__bridge void*)device);
+            ~Context(){ kf_gpu_free_data(data); }
+        };
+        static Context ctx;
+        if(!ctx.data || !ctx.queue || (plan && kf_gpu_data_groups(ctx.data)!=7)) return false;
+        const size_t row = size_t(fp.width) * 16;
+        const size_t bytes = row * fp.height;
+        if (!bytes || bytes>ctx.device.maxBufferLength) return false;
+        id<MTLBuffer> from=[ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> to=[ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if(!from || !to) return false;
+        for(size_t y=0;y<fp.height;y++)
+            memcpy((char*)from.contents+y*row,(const char*)src->data+y*src->rowbytes,row);
+        fp.srcPitch=fp.dstPitch=fp.width;
+        if(kf_gpu_exec(ctx.data,(__bridge void*)ctx.device,(__bridge void*)ctx.queue,
+            (__bridge void*)from,(__bridge void*)to,fp,passes,plan,0)) return false;
+        for(size_t y=0;y<fp.height;y++)
+            memcpy((char*)dst->data+y*dst->rowbytes,(const char*)to.contents+y*row,row);
+        static dispatch_once_t notice;
+        dispatch_once(&notice, ^{ NSLog(@"KFL 0.4: Premiere BGRA host frame completed on Metal"); });
+        return true;
+    }
 }

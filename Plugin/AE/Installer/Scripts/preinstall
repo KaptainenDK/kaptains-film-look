@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+mc="${3%/}/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore"
+for name in KaptainsFilmLook KaptainsFilmLook04; do
+ if [[ -e "$mc/$name.plugin" || -L "$mc/$name.plugin" ]]; then
+  echo "Run Install Kaptains Film Look.command to back up the existing installation first." >&2
+  exit 1
+ fi
+done
+if pgrep -f '/MacOS/(Adobe Premiere Pro|After Effects|Adobe Media Encoder|aerender)' >/dev/null; then exit 1; fi

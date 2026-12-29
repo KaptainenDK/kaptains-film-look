@@ -26,7 +26,7 @@ namespace kf {
 
 enum class InputSpace { Linear = 0, sRGB = 1, Rec709 = 2 };    // how the incoming pixels are encoded
 enum class EdgeMode { Transparent = 0, Clamp = 1, Mirror = 2 };  // what is shown outside the frame
-enum class LensBlurType { Soft = 0, Radial = 1, Swirl = 2, Directional = 3 };
+enum class LensBlurType { Soft = 0, Radial = 1, Swirl = 2, Directional = 3, Bokeh = 4, SwirlBokeh = 5, PortraitSwirl = 6 };
 
 // Interleaved float buffer. Images are RGBA (c = 4).
 struct Buf {
@@ -42,6 +42,10 @@ struct Rect { float x0 = 0.f, y0 = 0.f, x1 = 1.f, y1 = 1.f; }; // normalised 0..
 struct ZoneRange { float start = 0.f, full = 0.f; };            // 0 = centre, 1 = corner
 
 struct Params {
+    float squeeze=1;
+    bool emulsion=false, response=false;
+    float shadow=1, middle=1, light=1, haloEdge=0, haloRed=0;
+    float shoulder=0,toe=0,contrast=1,saturation=1,density=0,shift=0,fade=0;
     // ---- global ----
     InputSpace input_space = InputSpace::sRGB;
     float mix = 1.f;                 // 0..1  blend between original and processed
@@ -103,6 +107,7 @@ struct Params {
     // ---- 7. Grain (no blur: softness is set by size and roughness) ----
     bool  grain_enable = true;
     float grain_amount = 0.f;        // 1.0 = noise std-dev 0.05 in display-referred 0..1 (before response)
+    float grain_peak_control = 0.f; // soft shoulder for coarse emulsion noise only
     float grain_size = 1.f;          // 1.0 = 1/1600 of the image diagonal (grain finer than ~1 pixel cannot be shown)
     float grain_roughness = 0.35f;   // 0 = fine only, 1 = coarse clumps
     float grain_color = 0.4f;        // 0 = monochrome, 1 = fully independent colour channels

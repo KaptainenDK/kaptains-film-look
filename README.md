@@ -1,105 +1,75 @@
-# Kaptains Film Look
+# Kaptains Film Look 0.4
 
-A free and open source plug-in for After Effects and Premiere Pro that makes digital footage look more like it was shot through a real lens on film. Made by Henrik Jonas Kaptain, video editor and promo producer (kaptainen.dk).
+A free, open-source plug-in for **Premiere Pro and After Effects on Apple silicon**. Start with one of ten film looks, then adjust the lens, colour and grain independently.
 
-![Before and after Kaptains Film Look](mig_before_after_v3.jpg)
+![Portrait Swirl on a market portrait, original on the left and the rendered result on the right](media/Portrait.png)
 
-## What it does
-One effect, seven steps, always applied in this order.
+[Download for Mac](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KaptainsFilmLook-0.4.0-mac-arm64.zip) · [Watch the 1 min 48 sec film](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04.mp4) · [Download the interactive gallery](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04-PNG.zip) · [Changes since 0.1](CHANGELOG.md)
 
-1. Lens distortion. Bends the image like a real lens.
-2. Chromatic aberration. Colour fringes towards the edges, with its own blur.
-3. Lens blur. Soft, radial, swirl or directional (with angle).
-4. Vignette. Darker corners.
-5. Bloom. Highlights glow, with blur and stretch.
-6. Halation. The red glow around bright areas you get on film, with blur and stretch.
-7. Grain. Film grain.
+## Shape the light around your subject
 
-## Zones
-Every step has its own zone, so you decide where it hits. Start is where the effect begins to fade in, Full is where it is at full strength. All steps share one movable centre and one shape, from oval to circle. Show Zones draws the rings on top of the picture while you work.
+Look at the string lights beside the face. **Round Bokeh** turns them into soft discs. **Swirl Bokeh** stretches the outer highlights into ovals that curve around the focus point. **Portrait Swirl** keeps a taller area sharp through the face and collar.
 
-The look is calculated from the size of the image, so it looks the same in HD, 4K, vertical and square.
+![Original and the three Lens Blur modes on the same portrait](media/Optics.png)
 
-## Requirements
-Mac with Apple silicon (M1 or newer). After Effects or Premiere Pro. Intel Macs and Windows are not supported yet.
+In Advanced, choose a Lens Blur type and place Zone Centre over the eyes. Try Blur 2.2%, Start 22%, Full 58% and Roundness 100%. The effect simulates depth of field using a zone you position manually. Animate the centre for a moving subject.
 
-After Effects renders on the GPU. Premiere Pro renders on the CPU for now, so heavy settings are slower there.
+## Choose the texture
 
-## Download and install
-1. Download the newest zip under Releases.
-2. Unzip it and keep all the files together.
-3. Right-click Install Kaptains Film Look.command and choose Open. The plug-in is not notarized by Apple, so macOS asks the first time.
-4. Type your Mac password and restart After Effects or Premiere Pro.
+**8 mm and Super 8** start with monochrome grain at 1.65 HD pixels, 77% grain strength and 62% roughness. For larger coloured grain, set Size to 2.89 HD pixels and Colour to 21%. The underlying film image stays in colour at both settings.
 
-Full details are in READ ME FIRST.txt in the zip.
+![The 8 mm default, larger monochrome grain and larger coloured grain at native resolution](media/Grain.png)
 
-## Where to find it
-After Effects. Effect, Kaptain, Kaptains Film Look.
+## Compare the ten looks
 
-Premiere Pro. Effects panel, Video Effects, Kaptain, Kaptains Film Look.
+[Ten looks on one portrait](media/Looks.png) · [Neon street](media/Neon.png) · [Summer daylight](media/Daylight.png) · [Stage lights](media/Stage.png) · [Original harbour portrait](media/before.png)
 
-Turn off Show Zones before you render in Premiere Pro, or the rings end up in the export.
+Extract **KFL-04-PNG.zip** and open **index.html**. Pick a subject, then drag the divider to compare the original with a look or an individual effect. Open a PNG at 100% to judge grain. Five AI-generated stills provide the source images. The plug-in rendered the looks, lens effects and animated grain. [See the film chapters](VIDEO.md).
 
-## Uninstall
-Delete KaptainsFilmLook.plugin from /Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore and restart the Adobe apps.
+## Install or upgrade from 0.1
 
-## Status
-Early version (0.1.0). Free to use, free to change.
+1. Save your work and quit After Effects, Premiere Pro and Media Encoder.
+2. Download **KaptainsFilmLook-0.4.0-mac-arm64.zip** from [Releases](https://github.com/KaptainenDK/kaptains-film-look/releases). Extract the entire folder.
+3. Double-click **Install Kaptains Film Look.command**. Keep the Support folder beside it. Enter your Mac administrator password in Terminal when prompted. The password stays invisible.
+4. Restart Adobe and choose **Kaptain → Kaptains Film Look 0.4** for new clips.
 
-## Building from source
+The installer updates the shared MediaCore folder for all users. It moves the previous installation to a unique folder under `~/Documents/_to_delete/YYYY-MM-DD/` and prints its location. Keep this backup until you have checked your projects. The plug-in uses an ad hoc signature and the installer is not Apple-notarized. macOS may block it. Verify the download before opening it.
 
-You need a Mac with Apple silicon, Xcode (for clang, Rez and codesign) and the free Adobe SDKs. The Adobe SDKs are not part of this repository and cannot be shared here. Download them yourself from the [Adobe Developer site](https://developer.adobe.com/after-effects/) with an Adobe account.
+Clips saved with 0.1 reopen through **Kaptain Legacy → Film Look 0.1 (Legacy)**. They retain the original renderer and controls. To explore 0.4 on an old shot, duplicate the clip, disable the legacy instance on the copy, then add 0.4. Stacking the two effects applies both treatments.
 
-1. Download the **After Effects SDK 27.0** and the **Premiere Pro 27.0 C++ SDK** for Mac.
-2. Unpack them so the folders look like this, next to `Kode` and `Plugin`:
+To uninstall, quit Adobe and run the supplied Uninstall command. It archives both components. To return to 0.1, reinstall your previous release after uninstalling 0.4. Clips created with 0.4 require 0.4.
 
-   ```
-   Adobe SDK/unpacked/AfterEffectsSDK/Examples/Headers
-   Adobe SDK/unpacked/Premiere Pro 27.0 C++ SDK/Examples/Headers
-   ```
+## Start here
 
-3. Build, sign (ad hoc) and install:
+1. Choose a **Film Look** and set **Input Colour** to match the incoming pixels. Strength blends the finished result with the original.
+2. Choose **Film Stock** for tone and colour. Neutral adds no curve. Daylight 50 gives a gentle shoulder and a small boost in colour. Tungsten 500 cools midtones and compresses highlights. Warm Print increases contrast and warmth. Silver B&W removes colour. These are creative profiles, not measurements of commercial stocks.
+3. **Lens Profile** adds distortion, fringing, edge softness and falloff to the look. Select Off to remove the profile contribution. Turning off a module removes its manual contribution only. Modern Prime is subtle, Vintage Prime adds fringing, Wide Retro adds stronger curvature and Soft Portrait softens edges.
+4. **Anamorphic** models asymmetric distortion and a stretched glow. 1.33x to 2x sets the character. It does not change clip dimensions or desqueeze footage. Bloom direction sets the streak direction.
+5. **Grain Format** changes grain size and strength. Preset size uses the look as supplied. 35 mm is finer and 16 mm is coarser. **8 mm** and **Super 8** start at 1.65 HD pixels, 77% grain strength, 62% roughness and 0% colour. Increase Size and Colour for larger coloured grains. **8 mm (coarse)** keeps the earlier 2.1× size scale. Classic 0.3 selects the earlier grain algorithm. The three tonal grain controls are available with the new engine.
+6. **Panel** switches between Simple and Advanced. Premiere can hide the detailed controls. After Effects keeps groups accessible with detailed controls disabled in Simple. Switching modes retains adjustments. **Original** also bypasses the effect on export.
 
-   ```
-   cd Plugin/AE
-   sh build_ae.sh       # builds /tmp/kaptainsfilmlook_build/KaptainsFilmLook.plugin
-   sh install_ae.sh     # copies it to the shared Adobe MediaCore folder (asks for your password)
-   ```
+## Advanced
 
-4. To make a release zip: raise `KF_BUILD_VERSION` in `Plugin/AE/KaptainFilm.h` and the build number in `Plugin/AE/KaptainFilmPiPL.r`, then run `sh make_release.sh`.
+**Start** and **Full effect** define a gradual transition from the centre out. Set both to zero to cover the frame. **Roundness** moves between an oval and a circle. Only After Effects offers the zone overlay.
 
-## Repository layout
+**Texture** adjusts grain through shadows, midtones and highlights with overlapping weights. Edge reduces halation on uniform bright surfaces. Red spread narrows the green and blue components relative to red. Both at zero restore the shared bloom-style extraction.
 
-| Folder | What it is |
-| --- | --- |
-| `Kode/core` | The film look itself: a host independent C++ core (`kf_core.cpp/.hpp`) and a small command line tool for tests |
-| `Kode/tests` | Automated checks of the core |
-| `Kode/tools` | Python tools for trying the look on your own photos, plus `presets.json` |
-| `Plugin/AE` | The After Effects and Premiere Pro plug-in, the Metal GPU code, build scripts, installer and tests. `README.md` there has the history from build 8 onwards |
+**Film Response** runs after light effects and before grain. Its switch includes the stock profile. Roll-off compresses highlights, Toe deepens shadows, Contrast pivots around middle grey, Saturation scales colour, Density restrains strong colours, Midtones moves from cool to warm and Fade lifts blacks. Values trim the selected stock. Reset to Neutral and zero all trims for a neutral response.
 
-The core does not depend on Adobe, so it can be used as a starting point for other hosts or platforms.
+## Performance and compatibility
 
-### Testing the core (any Mac or Linux)
+On an M1 Max, two 60-second Premiere Pro 2027 runs switching between the three new lens blur modes on a 3840 × 2160 ProRes timeline at 25 fps dropped zero and one frame. Shorter runs varied. Performance depends on your footage, hardware, preview settings and other effects. [Build 33 test results](TESTS-build33.md) · [Upgrade checks](UPGRADE-TESTS.md)
 
-```
-cd Kode
-sh core/build.sh
-python3 tests/run_tests.py                          # needs numpy and Pillow
-KF_IMAGES=<folder> python3 tools/test_raf.py NAME   # needs rawpy and scipy, reads NAME.raf and NAME.JPG
+## Build from source
+
+Use macOS on Apple silicon with Clang, Rez, the After Effects SDK and Premiere Pro 27.0 C++ SDK. Set `KF_SDK_ROOT` to the directory containing `unpacked/AfterEffectsSDK/Examples` and `unpacked/Premiere Pro 27.0 C++ SDK/Examples`. From the project root run
+
+```sh
+sh Plugin/AE/build_ae.sh
+sh Legacy/Plugin/AE/build_ae.sh
+bash Plugin/AE/make_pkg.sh "/absolute/path/KaptainsFilmLook04.plugin" "/absolute/path/KaptainsFilmLook.plugin"
 ```
 
-On Linux three of the multi threading checks currently report tiny differences. The look itself is not affected.
+Use the paths printed by the two builds. Packaging expects a fresh output directory under Local/Release. The source includes the compatibility renderer. Adobe SDKs are separate. See [LICENSE](LICENSE) and [LICENSE-EXCEPTION](LICENSE-EXCEPTION).
 
-## How it was made
-
-Built by Henrik Jonas Kaptain together with Claude (Anthropic). I tested and debugged it on my own footage until it did exactly what I wanted.
-
-## License
-
-Copyright (C) 2026 Henrik Jonas Kaptain
-
-Kaptains Film Look is free software under the **GNU General Public License v3.0 or later**, see [LICENSE](LICENSE). It comes with an additional permission that allows it to be built with the Adobe SDKs and run inside Adobe After Effects and Premiere Pro, see [LICENSE-EXCEPTION](LICENSE-EXCEPTION).
-
-You are free to use, study, change and share it. If you share a changed version, it must stay open source under the same license.
-
-Adobe, After Effects and Premiere Pro are trademarks of Adobe. This project is not affiliated with or endorsed by Adobe.
+Created by [Henrik Jonas Kaptain](https://kaptainen.dk).

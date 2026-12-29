@@ -1,0 +1,6 @@
+Kaptains Film Look 0.4 for Apple silicon
+Close Premiere Pro, After Effects and Media Encoder. Run the supplied Install command to upgrade. This package includes a compatibility renderer for projects made with 0.1. Existing project files are left untouched. This build has no Apple notarization.
+
+Extract the complete ZIP first. Keep the Support folder beside the commands. Double-click Install Kaptains Film Look.command and enter your Mac administrator password in Terminal if prompted. Previous installations are saved under Documents/_to_delete in a dated folder. Keep your backup while checking the upgrade.
+
+Choose Kaptain > Kaptains Film Look 0.4 for new shots. Existing 0.1 projects use Kaptain Legacy > Film Look 0.1 (Legacy). Do not apply both unless you intend to stack the effects. The Uninstall command archives both components.

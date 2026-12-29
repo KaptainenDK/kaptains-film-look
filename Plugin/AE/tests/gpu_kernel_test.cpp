@@ -224,6 +224,11 @@ int main() {
             {"zoom only (lens amount 0)", [](kf::Params& p) { p.lens_zoom = 1.3f; p.lens_auto_zoom = false; }, 3e-4},
             {"lens blur soft, zone", [](kf::Params& p) { p.lblur_type = kf::LensBlurType::Soft; p.lblur_amount = 2.f; p.lblur_zone = {0.3f, 1.f}; }, 3e-4},
             {"lens blur soft, big (reduced-size gaussian)", [](kf::Params& p) { p.lblur_type = kf::LensBlurType::Soft; p.lblur_amount = 8.f; p.lblur_zone = {0.f, 0.f}; }, 1e-3},
+            {"Bokeh 1.5", [](kf::Params& p) { p.lblur_type=kf::LensBlurType::Bokeh; p.lblur_amount=1.5f; p.lblur_zone={.12f,.62f}; }, 3e-4},
+            {"Bokeh 10.0", [](kf::Params& p) { p.lblur_type=kf::LensBlurType::Bokeh; p.lblur_amount=10.0f; p.lblur_zone={.12f,.62f}; }, 3e-4},
+            {"SwirlBokeh 1.5", [](kf::Params& p) { p.lblur_type=kf::LensBlurType::SwirlBokeh; p.lblur_amount=1.5f; p.lblur_zone={.12f,.62f}; }, 3e-4},
+            {"SwirlBokeh 10.0", [](kf::Params& p) { p.lblur_type=kf::LensBlurType::SwirlBokeh; p.lblur_amount=10.0f; p.lblur_zone={.12f,.62f}; }, 3e-4},
+            {"Portrait Swirl", [](kf::Params& p) { p.lblur_type=kf::LensBlurType::PortraitSwirl; p.lblur_amount=6.f; p.zone_center_y=.36f; p.lblur_zone={.22f,.58f}; }, 3e-4},
             {"lens blur radial", [](kf::Params& p) { p.lblur_type = kf::LensBlurType::Radial; p.lblur_amount = 1.5f; p.lblur_zone = {0.2f, 0.9f}; }, 3e-4},
             {"lens blur swirl", [](kf::Params& p) { p.lblur_type = kf::LensBlurType::Swirl; p.lblur_amount = 1.5f; p.lblur_zone = {0.f, 0.f}; }, 3e-4},
             {"lens blur directional 30 deg", [](kf::Params& p) { p.lblur_type = kf::LensBlurType::Directional; p.lblur_amount = 1.5f; p.lblur_angle = 30.f; p.lblur_zone = {0.1f, 0.8f}; }, 3e-4},
@@ -232,6 +237,18 @@ int main() {
             {"bloom with blur + stretch + tint + zone", [](kf::Params& p) { p.bloom_intensity = 1.2f; p.bloom_radius = 3.f; p.bloom_blur = 0.4f; p.bloom_stretch = 0.5f; p.bloom_stretch_angle = 20.f; p.bloom_tint[0] = 0.8f; p.bloom_tint[2] = 1.2f; p.bloom_zone = {0.2f, 0.9f}; }, 1e-3},
             {"halation (large radius, long stretch)", [](kf::Params& p) { p.halation_intensity = 1.f; p.halation_radius = 6.f; p.halation_stretch = 1.0f; p.halation_stretch_angle = 90.f; p.halation_blur = 0.3f; }, 1e-3},
             {"bloom + halation + lens blur + vignette", [](kf::Params& p) { p.bloom_intensity = 0.8f; p.halation_intensity = 0.8f; p.lblur_amount = 1.f; p.vig_amount = 1.f; p.lblur_zone = {0.3f, 1.f}; }, 1e-3},
+            {"film stock and texture", [](kf::Params& p) {
+                p.response=true;p.shoulder=.55f;p.toe=.3f;p.saturation=.72f;p.density=.27f;p.shift=.13f;p.contrast=1.22f;p.fade=.12f;
+                p.emulsion=true;p.grain_amount=.5f;p.grain_color=.4f;p.shadow=.5f;p.light=.7f;p.middle=1.8f;
+                p.halation_intensity=1.f;p.haloEdge=.85f;p.haloRed=.65f;p.halation_radius=4.f;
+            }, 2e-5},
+            {"coarse grain soft peak, chroma and midtones", [](kf::Params& p){
+                p.emulsion=true; p.grain_peak_control=1.f; p.grain_amount=.8f;
+                p.lens_amount=.1f; p.grain_size=2.1f; p.grain_color=.21f; p.grain_roughness=.62f;
+            }, 2e-5},
+            {"cylindrical distortion and streak", [](kf::Params& p){
+                p.lens_amount=.1f;p.squeeze=2.f;p.bloom_stretch=.8f;p.bloom_intensity=.45f;p.bloom_radius=3.f;
+            }, 2e-5},
             {"everything on, mix 0.6, Rec.709, grain", [](kf::Params& p) {
                 p.input_space = kf::InputSpace::Rec709; p.mix = 0.6f; p.lens_amount = 0.4f; p.ca_amount = 3.f; p.ca_blur = 0.3f; p.lblur_type = kf::LensBlurType::Swirl;
                 p.lblur_amount = 1.f; p.vig_amount = 1.2f; p.bloom_intensity = 0.7f; p.halation_intensity = 0.7f; p.grain_amount = 1.f; p.grain_seed = 5; p.frame = 2;
@@ -259,6 +276,25 @@ int main() {
             }
             char msg[220]; snprintf(msg, sizeof msg, "GPU chain == CPU core: %s (worst %.2e at %d,%d ch%d; %d launches, %d buffers)", c.name, worst, wx, wy, wk, built ? (int)pl.ops.size() : 0, built ? (int)pl.bufs.size() - 2 : 0);
             CHECK(built && needed && worst < c.tol, msg);
+        }
+        // A wide pupil uses a reduced field and resolves full-resolution focus.
+        // Check odd extents as well as both sides of the launch threshold.
+        for(int mode=4;mode<=6;++mode) for(float diameter : {7.99f,8.01f,95.f}) {
+            kf::Params p; base(p); p.lblur_type=static_cast<kf::LensBlurType>(mode);
+            p.lblur_amount=diameter*100.f/std::hypot(3839.f,2159.f);
+            KFPlan pl;
+            bool ok=kf_build_heavy_plan(p,3839,2159,KF_GRP_ALL,pl);
+            int fields=0,resolves=0;
+            for(const auto& o:pl.ops) if(o.kernel==KF_K_LBMOVE){
+                ok=ok && o.P.sw==3839 && o.P.sh==2159;
+                if(o.P.i[2]>1){
+                    ++fields;ok=ok && o.gw==1280 && o.gh==720;
+                }else{
+                    ++resolves;ok=ok && o.gw==3839 && o.gh==2159;
+                }
+            }
+            CHECK(ok && fields==(diameter>8.f?1:0) && resolves==1,
+                  "pupil launch preserves odd frame dimensions and sharp pass");
         }
         // groups: a missing kernel group refuses the plan (the host then uses the older path)
         { kf::Params p; base(p); p.bloom_intensity = 1.f; KFPlan pl;

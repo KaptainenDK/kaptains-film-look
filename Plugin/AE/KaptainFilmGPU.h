@@ -29,3 +29,6 @@ unsigned kf_gpu_groups(PF_SmartRenderExtra* extra);
 PF_Err kf_gpu_render_frame(PF_InData* in_data, PF_OutData* out_data, PF_SmartRenderExtra* extra,
                            PF_EffectWorld* in_w, PF_EffectWorld* out_w, KFGpuFrameParams params,
                            const std::vector<KFGpuPass>& passes, const KFPlan* plan = nullptr);
+
+bool kf_metal_host_frame(const PF_EffectWorld*, PF_EffectWorld*, KFGpuFrameParams,
+                         const std::vector<KFGpuPass>&, const KFPlan*);

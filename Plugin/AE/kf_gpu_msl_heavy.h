@@ -91,6 +91,16 @@ float4 kf_bicubic(device const float4* b, int w, int h, float sx, float sy, int 
     float wx[4], wy[4];
     kf_catmull(x - (float)ix, wx);
     kf_catmull(y - (float)iy, wy);
+    // Interior taps never touch the edge mode. Keep the same Catmull-Rom weights.
+    if(ix>=1 && iy>=1 && ix+2<w && iy+2<h){
+        float4 sum=float4(0.f,0.f,0.f,0.f);
+        for(int j=0;j<4;++j){
+            int k=(iy-1+j)*w+ix-1;
+            float4 row=b[k]*wx[0]+b[k+1]*wx[1]+b[k+2]*wx[2]+b[k+3]*wx[3];
+            sum=sum+row*wy[j];
+        }
+        return sum;
+    }
     float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
     for (int j = 0; j < 4; ++j) {
         float4 row = float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -133,9 +143,9 @@ kernel void KFGeo(device const float4* in0 [[buffer(0)]], device const float4* i
     float d = kf_zdist(px, py, cx, cy, W, H, P.f[5]);
     float k = P.f[0] * kf_zw(d, P.f[6], P.f[7], P.i[1]);
     float e = P.f[1] * kf_zw(d, P.f[8], P.f[9], P.i[2]);
-    float R = 0.5f * sqrt(W * W + H * H);
-    float rz = sqrt(dx * dx + dy * dy) / R / P.f[2];
-    float base = (1.0f + k * rz * rz) / P.f[2];
+    float yy=dy*P.f[10];
+    float mag=(dx*dx+yy*yy)*P.f[11];
+    float base=(1.f+k*mag)*P.f[12];
     float fr = base * (1.0f + e), fg = base * (1.0f + e * 0.0f), fb = base * (1.0f + e * -1.0f);
     float4 sr = kf_bicubic(in0, w, h, cx + dx * fr, cy + dy * fr, P.i[0]);     // red
     float4 sg = kf_bicubic(in0, w, h, cx + dx * fg, cy + dy * fg, P.i[0]);     // green and alpha
@@ -269,7 +279,9 @@ kernel void KFUpAdd(device const float4* in0 [[buffer(0)]], device const float4*
     if (gid.x >= P.w || gid.y >= P.h) return;
     float sx = (float)P.sw / (float)P.w, sy = (float)P.sh / (float)P.h;
     uint i = gid.y * P.w + gid.x;
-    out[i] = kf_bil(in0, (int)P.sw, (int)P.sh, ((float)gid.x + 0.5f) * sx, ((float)gid.y + 0.5f) * sy) + in1[i];
+    float4 a=kf_bil(in0, (int)P.sw, (int)P.sh, ((float)gid.x + 0.5f) * sx, ((float)gid.y + 0.5f) * sy);
+    a.y*=1.f-.52f*P.f[0]; a.z*=1.f-.52f*P.f[0];
+    out[i]=a+in1[i];
 }
 
 // Soft lens blur: blend between the sharp picture (in0) and three pre-blurred copies (in1..in3) by zone weight.
@@ -285,6 +297,16 @@ kernel void KFLbSoft(device const float4* in0 [[buffer(0)]], device const float4
     float f = kf_zw(d, P.f[3], P.f[4], P.i[0]) * 3.0f;
     int lv = min((int)f, 2);
     float t = f - (float)lv;
+    // Sample only the two blur levels that contribute, without three UHD copies.
+    if(P.i[1]){
+        int sw=P.i[1],sh=P.i[2];
+        float px=(float(gid.x)+.5f)*(float(sw)/float(P.w));
+        float py=(float(gid.y)+.5f)*(float(sh)/float(P.h));
+        if(f<=0.f){out[i]=in0[i];return;}
+        float4 x=lv==0?in0[i]:(lv==1?kf_bil(in1,sw,sh,px,py):kf_bil(in2,sw,sh,px,py));
+        float4 y=lv==0?kf_bil(in1,sw,sh,px,py):(lv==1?kf_bil(in2,sw,sh,px,py):kf_bil(in3,sw,sh,px,py));
+        out[i]=kf_lerp4(x,y,t);return;
+    }
     float4 a = in0[i], b = in1[i];
     if (lv == 1) { a = in1[i]; b = in2[i]; }
     else if (lv == 2) { a = in2[i]; b = in3[i]; }
@@ -299,15 +321,61 @@ kernel void KFLbMove(device const float4* in0 [[buffer(0)]], device const float4
                      uint2 gid [[thread_position_in_grid]])
 {
     if (gid.x >= P.w || gid.y >= P.h) return;
-    int w = (int)P.w, h = (int)P.h;
+    int grid=P.i[2], step=max(grid,1);
+    int w = (int)P.sw, h = (int)P.sh;
     uint idx = gid.y * P.w + gid.x;
-    float px = (float)gid.x + 0.5f, py = (float)gid.y + 0.5f;
+    float px = ((float)gid.x + 0.5f)*step, py = ((float)gid.y + 0.5f)*step;
     float cx = P.f[3], cy = P.f[4];
-    float L = P.f[0] * kf_zw(kf_zdist(px, py, cx, cy, (float)w, (float)h, P.f[5]), P.f[6], P.f[7], P.i[1]);
-    if (L < 0.4f) { out[idx] = in0[idx]; return; }
+    float zx=P.i[0]==6 ? cx+1.23f*(px-cx) : px;
+    float zy=P.i[0]==6 ? cy+.52f*(py-cy) : py;
+    float L = P.f[0] * kf_zw(kf_zdist(zx, zy, cx, cy, (float)w, (float)h, P.f[5]), P.f[6], P.f[7], P.i[1]);
+    if (L < 0.4f) { out[idx] = step>1 ? kf_bil(in0,w,h,px,py) : in0[idx]; return; }
+    float4 wide=float4(0.f,0.f,0.f,0.f);
+    float tWide=0.f;
+    if (grid<0 && L>8.f) {
+        int d=-grid;
+        wide=kf_bil(in3,(w+d-1)/d,(h+d-1)/d,px/d,py/d);
+        if(L>=14.f){ out[idx]=wide; return; }
+        tWide=(L-8.f)/6.f;
+        tWide=tWide*tWide*(3.f-2.f*tWide);
+    }
     float dx = px - cx, dy = py - cy;
     float r = sqrt(dx * dx + dy * dy);
     float rx = r > 1e-3f ? dx / r : 1.0f, ry = r > 1e-3f ? dy / r : 0.0f;
+    if (P.i[0]>=4) {
+        bool swirl=P.i[0]>=5;
+        float diag=sqrt(float(w)*float(w)+float(h)*float(h));
+        float4 sum=float4(0.f,0.f,0.f,0.f);
+        // Blend filtered sources through the focus transition to suppress isolated tap images.
+        float scale=1.f;
+        int level=0;
+        while (level<2 && L>16.f*scale) { ++level; scale*=4.f; }
+        float blend=min(1.f,max(0.f,(L/scale-5.f)/11.f));
+        blend=blend*blend*(3.f-2.f*blend);
+        float edge=swirl ? min(1.f,2.25f*r/diag) : 0.f;
+        edge=edge*edge*(3.f-2.f*edge);
+        if (!swirl) { rx=1.f; ry=0.f; }
+        float ws=0.f;
+        device const float4* src=level==0?in0:(level==1?in1:in2);
+        device const float4* coarse=level==0?in1:(level==1?in2:in3);
+        int d=int(scale);
+        for (int j=0;j<128;j+=2) {
+            float u=kw[j], v=kw[j+1];
+            // Off-axis pupil narrows radially and tapers at both ends.
+            float a=u*(1.f-.61f*edge)*(1.f-.4f*edge*v*v)*L*.5f;
+            float b=v*(1.f+.52f*edge)*L*.5f;
+            float sx=(px+rx*a-ry*b)/scale, sy=(py+ry*a+rx*b)/scale;
+            float4 q=kf_bil(src,(w+d-1)/d,(h+d-1)/d,sx,sy);
+            if (blend>0.f)
+                q=kf_lerp4(q,kf_bil(coarse,(w+4*d-1)/(4*d),(h+4*d-1)/(4*d),sx*.25f,sy*.25f),blend);
+            float hi=min(1.f,max(0.f,(max(q.x,max(q.y,q.z))-.32f)*1.47f));
+            float wt=1.f+3.f*hi*hi;
+            ws+=wt;
+            sum=sum+q*wt;
+        }
+        out[idx]=kf_lerp4(sum/ws,wide,tWide);
+        return;
+    }
     int N = min(129, max(3, ((int)(L * 1.2f)) | 1));
     float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float ws = 0.0f;
@@ -339,6 +407,7 @@ kernel void KFMask(device const float4* in0 [[buffer(0)]], device const float4* 
     if (gid.x >= P.w || gid.y >= P.h) return;
     uint i = gid.y * P.w + gid.x;
     float4 s = in0[i];
+    if(P.i[0]) {float e=.5f*s.x+.45f*s.y+.05f*s.z; s.x=e; s.y=e; s.z=e;}
     float knee = 0.12f;
     float v0 = s.x - P.f[0], v1 = s.y - P.f[0], v2 = s.z - P.f[0];
     float m0 = v0 <= -knee ? 0.0f : (v0 < knee ? (v0 + knee) * (v0 + knee) / (4.0f * knee) : v0);
@@ -356,7 +425,15 @@ kernel void KFAddGlow(device const float4* in0 [[buffer(0)]], device const float
     if (gid.x >= P.w || gid.y >= P.h) return;
     uint i = gid.y * P.w + gid.x;
     float wz = kf_zw(kf_zdist((float)gid.x + 0.5f, (float)gid.y + 0.5f, P.f[6], P.f[7], (float)P.w, (float)P.h, P.f[8]), P.f[4], P.f[5], P.i[0]);
-    float4 c = in0[i], g = in1[i];
+    float4 c=in0[i],g;
+    if(P.i[1]){
+        int sw=P.i[1],sh=P.i[2];
+        g=kf_bil(in1,sw,sh,(float(gid.x)+.5f)*(float(sw)/float(P.w)),(float(gid.y)+.5f)*(float(sh)/float(P.h)));
+    }else g=in1[i];
+    if(P.f[9]>0.f){
+        float cut=in2[i].x*P.f[9];
+        g.x=max(0.f,g.x-cut);g.y=max(0.f,g.y-cut);g.z=max(0.f,g.z-cut);
+    }
     out[i] = float4(c.x + g.x * P.f[0] * P.f[1] * wz, c.y + g.y * P.f[0] * P.f[2] * wz, c.z + g.z * P.f[0] * P.f[3] * wz, c.w);
 }
 

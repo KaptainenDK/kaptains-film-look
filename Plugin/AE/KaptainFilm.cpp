@@ -4,6 +4,7 @@
 // The image processing lives in the host-independent core (Kode/core); this file only
 // translates After Effects parameters and pixel buffers to and from it.
 #include "KaptainFilm.h"
+#include "AE_EffectSuites.h"
 
 // Single translation unit with the core, so the build needs no extra source files.
 #include "../../Kode/core/kf_core.cpp"
@@ -19,11 +20,12 @@
 #include "KaptainFilmGPU.h"
 #include "kf_gpu_plan.h"
 #include <new>
+#include "../../Kode/core/kf_looks.hpp"
 #include <vector>
 
 static PF_Err About(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
-    snprintf(out_data->return_msg, sizeof(out_data->return_msg), "Kaptains Film Look v%d.%d (milestone B, multi-threaded)\rFilm look: lens, chromatic aberration, lens blur, vignette, bloom, halation, grain.",
+    snprintf(out_data->return_msg, sizeof(out_data->return_msg), "Kaptains Film Look v%d.%d (build 33)\rSelect a Film Look, then adjust Strength. Compare Original bypasses export too.\rInput Colour Space must match the incoming pixels. Grain Size uses HD pixels. Darken +1 stop halves the light.",
              KF_MAJOR_VERSION, KF_MINOR_VERSION);
     return PF_Err_NONE;
 }
@@ -34,8 +36,8 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     // NON_PARAM_VARY: grain depends on the frame number, so AE must not reuse cached frames across time.
     // FLOAT_COLOR_AWARE (32 bpc) requires SUPPORTS_SMART_RENDER, so both are set. The classic PF_Cmd_RENDER path is
     // still implemented below (Premiere Pro may use it).
-    out_data->out_flags = PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_NON_PARAM_VARY | PF_OutFlag_CUSTOM_UI;   // CUSTOM_UI: zone overlay in the comp window
-    out_data->out_flags2 = PF_OutFlag2_FLOAT_COLOR_AWARE | PF_OutFlag2_SUPPORTS_SMART_RENDER | PF_OutFlag2_SUPPORTS_THREADED_RENDERING;
+    out_data->out_flags = PF_OutFlag_DEEP_COLOR_AWARE | PF_OutFlag_NON_PARAM_VARY | PF_OutFlag_CUSTOM_UI | PF_OutFlag_SEND_UPDATE_PARAMS_UI;   // CUSTOM_UI: zone overlay in the comp window
+    out_data->out_flags2 = PF_OutFlag2_PARAM_GROUP_START_COLLAPSED_FLAG | PF_OutFlag2_FLOAT_COLOR_AWARE | PF_OutFlag2_SUPPORTS_SMART_RENDER | PF_OutFlag2_SUPPORTS_THREADED_RENDERING;
     if (in_data->appl_id != kAppID_Premiere) out_data->out_flags2 |= PF_OutFlag2_SUPPORTS_GPU_RENDER_F32;   // After Effects GPU path (Metal)
     else {
         // Premiere: say which pixel formats the effect works in. Without a 32-bit float format Premiere treats the effect as 8-bit
@@ -50,112 +52,245 @@ static PF_Err GlobalSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     return PF_Err_NONE;
 }
 
+// Host values are human-readable. The render core uses ratios.
+// An independent match name keeps 0.1 projects on the original scale.
+static constexpr double ui_scale(int k) {
+    switch (k) {
+        case KF_VIG_AMOUNT: case KF_BLOOM_RADIUS: case KF_HAL_RADIUS:
+        case KF_LB_AMOUNT: return 1.0;
+        case KF_CA_AMOUNT: return 2202.9071700822983 / 2000.0; // nominal channel shift at HD corner
+        case KF_GRAIN_SIZE: return kf::grainHdScale; // HD diagonal / 1600
+        default: return 100.0;
+    }
+}
+static float read_slider(int k, double value) {
+    return static_cast<float>(value / ui_scale(k));
+}
+
+// Preserve shared controls, centre, input transfer, user zones, tints and animation.
+static void apply_look(PF_ParamDef* params[], PF_OutData* out_data) {
+    const int index = params[KF_APPLY_LOOK]->u.pd.value - 2;
+    if (index < 0 || index >= int(sizeof(kf::looks)/sizeof(kf::looks[0]))) return;
+    const auto& look = kf::looks[index];
+    auto mark = [&](int k) { params[k]->uu.change_flags = PF_ChangeFlag_CHANGED_VALUE; };
+    auto check = [&](int k, bool on) { params[k]->u.bd.value = on; mark(k); };
+    auto slider = [&](int k, double v) { params[k]->u.fs_d.value = static_cast<PF_FpShort>(v * ui_scale(k)); mark(k); };
+    check(KF_LENS_ON, look.lens != 0);
+    check(KF_CA_ON, look.ca != 0);
+    check(KF_LB_ON, look.blur != 0);
+    check(KF_VIG_ON, look.vignette != 0);
+    check(KF_BLOOM_ON, look.bloom != 0);
+    check(KF_HAL_ON, look.halo != 0);
+    check(KF_GRAIN_ON, look.grain != 0);
+    slider(KF_LENS_AMOUNT, look.lens ? look.lens : .08f);
+    slider(KF_CA_AMOUNT, look.ca ? look.ca : .80f);
+    slider(KF_LB_AMOUNT, look.blur ? look.blur : .5f);
+    slider(KF_VIG_AMOUNT, look.vignette);
+    slider(KF_BLOOM_INTENSITY, look.bloom ? look.bloom : .29f);
+    slider(KF_BLOOM_THRESHOLD, look.threshold);
+    slider(KF_BLOOM_RADIUS, look.radius);
+    slider(KF_HAL_INTENSITY, look.halo ? look.halo : .44f);
+    slider(KF_HAL_THRESHOLD, look.haloThreshold);
+    slider(KF_HAL_RADIUS, look.haloRadius);
+    const auto& grain = params[KF_FORMAT]->u.pd.value==6 ? kf::looks[9] : look;
+    slider(KF_GRAIN_AMOUNT, grain.grain);
+    slider(KF_GRAIN_SIZE, grain.size);
+    slider(KF_GRAIN_ROUGHNESS, grain.roughness);
+    slider(KF_GRAIN_COLOR, grain.colour);
+    params[KF_LB_TYPE]->u.pd.value = 1;
+    mark(KF_LB_TYPE);
+
+    out_data->out_flags |= PF_OutFlag_REFRESH_UI | PF_OutFlag_FORCE_RERENDER;
+}
+
+// Update the panel only. Values and keyframes stay intact while controls are disabled.
+static bool inactive(int k, PF_ParamDef* p[]) {
+    const int groups[][2] = {{KF_LENS_ON,KF_LENS_END},{KF_CA_ON,KF_CA_END},
+        {KF_LB_ON,KF_LB_END},{KF_VIG_ON,KF_VIG_END},{KF_BLOOM_ON,KF_BLOOM_END},
+        {KF_HAL_ON,KF_HAL_END},{KF_GRAIN_ON,KF_GRAIN_END}};
+    for (const auto& g:groups)
+        if (k>g[0] && k<g[1] && !p[g[0]]->u.bd.value) return true;
+    if (k==KF_LB_ANGLE) return p[KF_LB_TYPE]->u.pd.value!=4;
+    if (k==KF_BLOOM_STRETCH_ANGLE) return p[KF_BLOOM_STRETCH]->u.fs_d.value==0;
+    if (k==KF_HAL_STRETCH_ANGLE) return p[KF_HAL_STRETCH]->u.fs_d.value==0;
+    if(k>=KF_SHADOW&&k<=KF_LIGHT) return !p[KF_GRAIN_ON]->u.bd.value || p[KF_FORMAT]->u.pd.value==5;
+    if(k==KF_HAL_EDGE||k==KF_HAL_RED) return !p[KF_HAL_ON]->u.bd.value;
+    if(k==KF_STOCK||(k>KF_RESP_ON&&k<KF_RESP_END)) return !p[KF_RESP_ON]->u.bd.value;
+    return k==KF_MIX && p[KF_COMPARE]->u.bd.value;
+}
+static PF_Err update_panel(PF_InData* in, PF_ParamDef* p[]) {
+    PF_ParamUtilsSuite3* ui=nullptr;
+    if (!in->pica_basicP || in->pica_basicP->AcquireSuite(kPFParamUtilsSuite,kPFParamUtilsSuiteVersion3,
+        (const void**)&ui) || !ui) return PF_Err_NONE;
+    for(int k=1;k<KF_NUM_PARAMS;k++){
+        if (!p[k]) continue;
+        bool simple=p[KF_PANEL]&&p[KF_PANEL]->u.pd.value==1;
+        bool detail=k>=KF_ZONES_START;
+        bool group=p[k]->param_type==PF_Param_GROUP_START || p[k]->param_type==PF_Param_GROUP_END;
+        if(group && (in->appl_id!=kAppID_Premiere||!detail))continue;
+        PF_ParamDef def=*p[k];
+        if(in->appl_id==kAppID_Premiere && detail && k!=KF_SHOW_ZONES){
+            if(simple)def.ui_flags |= PF_PUI_INVISIBLE;
+            else def.ui_flags &= ~PF_PUI_INVISIBLE;
+        }
+        if(!group && ((simple && detail) || inactive(k,p))) def.ui_flags |= PF_PUI_DISABLED;
+        else def.ui_flags &= ~PF_PUI_DISABLED;
+        if(def.ui_flags!=p[k]->ui_flags) ui->PF_UpdateParamUI(in->effect_ref,k,&def);
+    }
+    in->pica_basicP->ReleaseSuite(kPFParamUtilsSuite,kPFParamUtilsSuiteVersion3);
+    return PF_Err_NONE;
+}
+
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output)
 {
     PF_ParamDef def;
 
-#define KF_TOPIC(name, id) do { AEFX_CLR_STRUCT(def); PF_ADD_TOPIC(name, id); } while (0)
+#define KF_TOPIC(name, id) do { PF_ADD_TOPICX(name, PF_ParamFlag_START_COLLAPSED, id); } while (0)
 #define KF_END_TOPIC(id) do { AEFX_CLR_STRUCT(def); PF_END_TOPIC(id); } while (0)
-#define KF_ON(id, dflt) do { AEFX_CLR_STRUCT(def); PF_ADD_CHECKBOXX("On", dflt, 0, id); } while (0)
+#define KF_ON(id, dflt) do { AEFX_CLR_STRUCT(def); PF_ADD_CHECKBOXX("On", dflt, PF_ParamFlag_SUPERVISE, id); } while (0)
 #define KF_CHECK(name, dflt, id) do { AEFX_CLR_STRUCT(def); PF_ADD_CHECKBOXX(name, dflt, 0, id); } while (0)
 #define KF_SLIDER(name, vmin, vmax, smin, smax, dflt, id) \
-    do { AEFX_CLR_STRUCT(def); PF_ADD_FLOAT_SLIDERX(name, vmin, vmax, smin, smax, dflt, PF_Precision_HUNDREDTHS, 0, 0, id); } while (0)
+    do { constexpr double scale = ui_scale(KF_##id); \
+        constexpr bool percent = scale == 100.0 || KF_##id == KF_BLOOM_RADIUS || KF_##id == KF_HAL_RADIUS || KF_##id == KF_LB_AMOUNT; \
+        PF_ADD_FLOAT_SLIDERX(name, (vmin)*scale, (vmax)*scale, (smin)*scale, (smax)*scale, (dflt)*scale, \
+            (scale == 100.0 ? PF_Precision_INTEGER : PF_Precision_HUNDREDTHS), \
+            (percent ? PF_ValueDisplayFlag_PERCENT : PF_ValueDisplayFlag_NONE), 0, ID_##id); } while (0)
 #define KF_ZONE(zs_dflt, zf_dflt, id_s, id_f) \
-    do { KF_SLIDER("Zone Start (0/0 = everywhere)", 0, 1.5, 0, 1.5, zs_dflt, id_s); KF_SLIDER("Zone Full", 0, 1.5, 0, 1.5, zf_dflt, id_f); } while (0)
+    do { KF_SLIDER("Start - both 0 cover frame", 0, 1.5, 0, 1.5, zs_dflt, id_s); KF_SLIDER("Full effect at this distance", 0, 1.5, 0, 1.5, zf_dflt, id_f); } while (0)
 #define KF_ANGLE(name, dflt, id) do { AEFX_CLR_STRUCT(def); PF_ADD_ANGLE(name, dflt, id); } while (0)
 #define KF_COLOR(name, r, g, b, id) do { AEFX_CLR_STRUCT(def); PF_ADD_COLOR(name, r, g, b, id); } while (0)
 
-    // Global + shared zone settings
-    KF_TOPIC("Global & Zones (shared)", ID_ZONES_START);
+    const auto& look = kf::looks[0];
     AEFX_CLR_STRUCT(def);
-    PF_ADD_POINT("Zone Centre", 50, 50, FALSE, ID_ZONE_CENTER);
-    KF_SLIDER("Zone Roundness (0 oval, 1 circle)", 0, 1, 0, 1, 1, ID_ZONE_ROUNDNESS);
+    def.flags = PF_ParamFlag_SUPERVISE | PF_ParamFlag_CANNOT_TIME_VARY;
+    PF_ADD_POPUP("Film Look - pick a preset", 11, 2, "Custom|Signature|Soft Portrait|Neon Nights|16mm Diary|Diffusion|Fine Grain|Classic 18|Clean Cinema|Vintage Glass|Super 8", ID_APPLY_LOOK);
+
+    KF_SLIDER("Strength - mix with original", 0, 1, 0, 1, 1, MIX);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_POPUP("Input Space", 3, 1, "sRGB|Rec.709 (gamma 2.4)|Linear", ID_INPUT_SPACE);
-    KF_SLIDER("Mix (original to effect)", 0, 1, 0, 1, 1, ID_MIX);
-    KF_CHECK("Show Zones (turn off before rendering!)", FALSE, ID_SHOW_ZONES);
+    PF_ADD_POPUP("Input Colour - match footage", 3, 1, "sRGB|Rec.709 (gamma 2.4)|Linear", ID_INPUT_SPACE);
+
+    KF_CHECK("Original - also on export", FALSE, ID_COMPARE);
+
+    AEFX_CLR_STRUCT(def);
+    def.flags=PF_ParamFlag_SUPERVISE|PF_ParamFlag_CANNOT_TIME_VARY;
+    PF_ADD_POPUP("Panel - choose controls",2,1,"Simple|Advanced",ID_PANEL);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP("Film Stock - colour response",5,1,"Neutral|Daylight 50|Tungsten 500|Warm Print|Silver B&W",ID_STOCK);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP("Lens Profile - add character",5,1,"Off|Modern Prime|Vintage Prime|Wide Retro|Soft Portrait",ID_OPTIC);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP("Anamorphic - bend and streak",4,1,"Off|1.33x|1.5x|2x",ID_ANAM);
+    AEFX_CLR_STRUCT(def);
+    def.flags=PF_ParamFlag_SUPERVISE;
+    PF_ADD_POPUP("Grain Format - scale texture",6,1,"Preset size|35 mm|16 mm|8 mm (coarse)|Classic 0.3|8 mm",ID_FORMAT);
+
+    // Shared zone settings
+    KF_TOPIC("Zone Controls", ID_ZONES_START);
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POINT("Centre - move all zones", 50, 50, FALSE, ID_ZONE_CENTER);
+    KF_SLIDER("Roundness - oval to circle", 0, 1, 0, 1, 1, ZONE_ROUNDNESS);
+    // Keep the legacy slot. Only AE provides a non-rendering composition overlay.
+    AEFX_CLR_STRUCT(def);
+    if (in_data->appl_id == kAppID_Premiere) def.ui_flags = PF_PUI_INVISIBLE;
+    PF_ADD_CHECKBOX("Show Zones - guides only", "", FALSE, 0, ID_SHOW_ZONES);
     KF_END_TOPIC(ID_ZONES_END);
 
     // 1 Lens Distortion
-    KF_TOPIC("1 Lens Distortion", ID_LENS_START);
-    KF_ON(ID_LENS_ON, FALSE);
-    KF_SLIDER("Amount (+ barrel, - pincushion)", -1, 1, -1, 1, 0.08, ID_LENS_AMOUNT);
-    KF_CHECK("Auto Zoom (no empty edges)", TRUE, ID_LENS_AUTOZOOM);
-    KF_SLIDER("Extra Zoom", 0.5, 3, 0.8, 1.5, 1.0, ID_LENS_ZOOM);
+    KF_TOPIC("1 Lens Distortion - bend lines", ID_LENS_START);
+    KF_ON(ID_LENS_ON, look.lens != 0);
+    KF_SLIDER("Bend - barrel + / pincushion -", -1, 1, -1, 1, 0.08, LENS_AMOUNT);
+    KF_CHECK("Auto Zoom - fill empty edges", TRUE, ID_LENS_AUTOZOOM);
+    KF_SLIDER("Zoom - 100% keeps size", 0.5, 3, 0.8, 1.5, 1.0, LENS_ZOOM);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_POPUP("Edge", 3, 2, "Transparent|Clamp|Mirror", ID_LENS_EDGE);
-    KF_ZONE(0.0, 0.0, ID_LENS_ZONE_START, ID_LENS_ZONE_FULL);
+    PF_ADD_POPUP("Edge - fill outside frame", 3, 2, "Transparent|Clamp|Mirror", ID_LENS_EDGE);
+    KF_ZONE(0.0, 0.0, LENS_ZONE_START, LENS_ZONE_FULL);
     KF_END_TOPIC(ID_LENS_END);
 
     // 2 Chromatic Aberration
-    KF_TOPIC("2 Chromatic Aberration", ID_CA_START);
-    KF_ON(ID_CA_ON, FALSE);
-    KF_SLIDER("Amount", -5, 5, -3, 3, 0.8, ID_CA_AMOUNT);
-    KF_SLIDER("Blur (softens the fringes)", 0, 1, 0, 1, 0.0, ID_CA_BLUR);
-    KF_ZONE(0.0, 0.0, ID_CA_ZONE_START, ID_CA_ZONE_FULL);
+    KF_TOPIC("2 Chromatic Aberration - fringe", ID_CA_START);
+    KF_ON(ID_CA_ON, look.ca != 0);
+    KF_SLIDER("Fringe - split RGB (HD px)", -5, 5, -3, 3, 0.8, CA_AMOUNT);
+    KF_SLIDER("Blur - soften colour edges", 0, 1, 0, 1, 0.0, CA_BLUR);
+    KF_ZONE(0.0, 0.0, CA_ZONE_START, CA_ZONE_FULL);
     KF_END_TOPIC(ID_CA_END);
 
     // 3 Lens Blur
-    KF_TOPIC("3 Lens Blur", ID_LB_START);
-    KF_ON(ID_LB_ON, FALSE);
+    KF_TOPIC("3 Lens Blur - soften detail", ID_LB_START);
+    KF_ON(ID_LB_ON, look.blur != 0);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_POPUP("Type", 4, 1, "Soft|Radial|Swirl|Directional", ID_LB_TYPE);
-    KF_SLIDER("Amount", 0, 10, 0, 4, 0.5, ID_LB_AMOUNT);
-    KF_ANGLE("Angle (Directional only)", 90, ID_LB_ANGLE);
-    KF_ZONE(0.5, 1.0, ID_LB_ZONE_START, ID_LB_ZONE_FULL);
+    PF_ADD_POPUP("Type - choose blur shape", 7, 1, "Soft|Radial|Swirl|Directional|Round Bokeh|Swirl Bokeh|Portrait Swirl", ID_LB_TYPE);
+    KF_SLIDER("Blur - % of frame diagonal", 0, 10, 0, 4, 0.5, LB_AMOUNT);
+    KF_ANGLE("Angle - aim directional blur", 90, ID_LB_ANGLE);
+    KF_ZONE(0.5, 1.0, LB_ZONE_START, LB_ZONE_FULL);
     KF_END_TOPIC(ID_LB_END);
 
     // 4 Vignette
-    KF_TOPIC("4 Vignette", ID_VIG_START);
-    KF_ON(ID_VIG_ON, TRUE);
-    KF_SLIDER("Amount (stops)", -4, 6, -4, 4, 1.0, ID_VIG_AMOUNT);
-    KF_SLIDER("Softness", 0, 1, 0, 1, 0.5, ID_VIG_SOFTNESS);
-    KF_SLIDER("Zone Start", 0, 1.5, 0, 1.5, 0.35, ID_VIG_ZONE_START);
-    KF_SLIDER("Zone Full", 0, 1.5, 0, 1.5, 1.0, ID_VIG_ZONE_FULL);
+    KF_TOPIC("4 Vignette - shade edges", ID_VIG_START);
+    KF_ON(ID_VIG_ON, look.vignette != 0);
+    KF_SLIDER("Darken - stops (+1 halves)", -4, 6, -4, 4, look.vignette, VIG_AMOUNT);
+    KF_SLIDER("Softness - ease transition", 0, 1, 0, 1, 0.5, VIG_SOFTNESS);
+    KF_SLIDER("Start - distance from centre", 0, 1.5, 0, 1.5, 0.35, VIG_ZONE_START);
+    KF_SLIDER("Full effect at this distance", 0, 1.5, 0, 1.5, 1.0, VIG_ZONE_FULL);
     KF_END_TOPIC(ID_VIG_END);
 
     // 5 Bloom
-    KF_TOPIC("5 Bloom", ID_BLOOM_START);
-    KF_ON(ID_BLOOM_ON, FALSE);
-    KF_SLIDER("Threshold (scene-linear)", 0, 4, 0, 2, 0.65, ID_BLOOM_THRESHOLD);
-    KF_SLIDER("Intensity", 0, 5, 0, 2, 0.25, ID_BLOOM_INTENSITY);
-    KF_SLIDER("Radius (% of diagonal)", 0.1, 20, 0.1, 6, 1.2, ID_BLOOM_RADIUS);
-    KF_SLIDER("Blur", 0, 1, 0, 1, 0.0, ID_BLOOM_BLUR);
-    KF_SLIDER("Stretch", 0, 1, 0, 1, 0.0, ID_BLOOM_STRETCH);
-    KF_ANGLE("Stretch Angle", 0, ID_BLOOM_STRETCH_ANGLE);
-    KF_COLOR("Tint", 255, 255, 255, ID_BLOOM_TINT);
-    KF_ZONE(0.0, 0.0, ID_BLOOM_ZONE_START, ID_BLOOM_ZONE_FULL);
+    KF_TOPIC("5 Bloom - spread bright light", ID_BLOOM_START);
+    KF_ON(ID_BLOOM_ON, look.bloom != 0);
+    KF_SLIDER("Threshold - higher glows less", 0, 4, 0, 2, look.threshold, BLOOM_THRESHOLD);
+    KF_SLIDER("Intensity - glow strength", 0, 5, 0, 2, look.bloom, BLOOM_INTENSITY);
+    KF_SLIDER("Radius - spread (% diagonal)", 0.1, 20, 0.1, 6, look.radius, BLOOM_RADIUS);
+    KF_SLIDER("Blur - soften glow", 0, 1, 0, 1, 0.0, BLOOM_BLUR);
+    KF_SLIDER("Stretch - elongate glow", 0, 1, 0, 1, 0.0, BLOOM_STRETCH);
+    KF_ANGLE("Direction - aim stretched glow", 0, ID_BLOOM_STRETCH_ANGLE);
+    KF_COLOR("Tint - colour the glow", 255, 255, 255, ID_BLOOM_TINT);
+    KF_ZONE(0.0, 0.0, BLOOM_ZONE_START, BLOOM_ZONE_FULL);
     KF_END_TOPIC(ID_BLOOM_END);
 
     // 6 Halation
-    KF_TOPIC("6 Halation", ID_HAL_START);
-    KF_ON(ID_HAL_ON, FALSE);
-    KF_SLIDER("Threshold (scene-linear)", 0, 4, 0, 2, 0.8, ID_HAL_THRESHOLD);
-    KF_SLIDER("Intensity", 0, 5, 0, 2, 0.35, ID_HAL_INTENSITY);
-    KF_SLIDER("Radius (% of diagonal)", 0.1, 20, 0.1, 6, 0.7, ID_HAL_RADIUS);
-    KF_SLIDER("Blur", 0, 1, 0, 1, 0.0, ID_HAL_BLUR);
-    KF_SLIDER("Stretch", 0, 1, 0, 1, 0.0, ID_HAL_STRETCH);
-    KF_ANGLE("Stretch Angle", 0, ID_HAL_STRETCH_ANGLE);
-    KF_COLOR("Tint", 255, 77, 15, ID_HAL_TINT);
-    KF_ZONE(0.0, 0.0, ID_HAL_ZONE_START, ID_HAL_ZONE_FULL);
+    KF_TOPIC("6 Halation - warm light bleed", ID_HAL_START);
+    KF_ON(ID_HAL_ON, look.halo != 0);
+    KF_SLIDER("Threshold - higher glows less", 0, 4, 0, 2, look.haloThreshold, HAL_THRESHOLD);
+    KF_SLIDER("Intensity - glow strength", 0, 5, 0, 2, look.halo, HAL_INTENSITY);
+    KF_SLIDER("Radius - spread (% diagonal)", 0.1, 20, 0.1, 6, look.haloRadius, HAL_RADIUS);
+    KF_SLIDER("Blur - soften glow", 0, 1, 0, 1, 0.0, HAL_BLUR);
+    KF_SLIDER("Stretch - elongate glow", 0, 1, 0, 1, 0.0, HAL_STRETCH);
+    KF_ANGLE("Direction - aim stretched glow", 0, ID_HAL_STRETCH_ANGLE);
+    KF_COLOR("Tint - colour the glow", 255, 77, 15, ID_HAL_TINT);
+    KF_ZONE(0.0, 0.0, HAL_ZONE_START, HAL_ZONE_FULL);
     KF_END_TOPIC(ID_HAL_END);
 
     // 7 Grain
-    KF_TOPIC("7 Grain", ID_GRAIN_START);
-    KF_ON(ID_GRAIN_ON, TRUE);
-    KF_SLIDER("Amount", 0, 4, 0, 2, 0.5, ID_GRAIN_AMOUNT);
-    KF_SLIDER("Size", 0.1, 10, 0.1, 5, 1.0, ID_GRAIN_SIZE);
-    KF_SLIDER("Roughness", 0, 1, 0, 1, 0.35, ID_GRAIN_ROUGHNESS);
-    KF_SLIDER("Colour (0 mono, 1 colour)", 0, 1, 0, 1, 0.4, ID_GRAIN_COLOR);
-    KF_SLIDER("Midtone Bias", 0, 1, 0, 1, 0.5, ID_GRAIN_MIDTONE);
+    KF_TOPIC("7 Grain - add film texture", ID_GRAIN_START);
+    KF_ON(ID_GRAIN_ON, look.grain != 0);
+    KF_SLIDER("Strength - grain visibility", 0, 4, 0, 2, look.grain, GRAIN_AMOUNT);
+    KF_SLIDER("Size - grain width (HD px)", 0.1, 10, 0.1, 5, look.size, GRAIN_SIZE);
+    KF_SLIDER("Roughness - mix coarser grain", 0, 1, 0, 1, look.roughness, GRAIN_ROUGHNESS);
+    KF_SLIDER("Colour - 0% is monochrome", 0, 1, 0, 1, look.colour, GRAIN_COLOR);
+    KF_SLIDER("Bias - favour midtones", 0, 1, 0, 1, 0.5, GRAIN_MIDTONE);
     AEFX_CLR_STRUCT(def);
-    PF_ADD_SLIDER("Seed", 1, 9999, 1, 999, 1, ID_GRAIN_SEED);
-    KF_CHECK("Animate (new grain every frame)", TRUE, ID_GRAIN_ANIMATE);
-    KF_ZONE(0.0, 0.0, ID_GRAIN_ZONE_START, ID_GRAIN_ZONE_FULL);
+    PF_ADD_SLIDER("Seed - change pattern", 1, 9999, 1, 999, 1, ID_GRAIN_SEED);
+    KF_CHECK("Animate - vary each frame", TRUE, ID_GRAIN_ANIMATE);
+    KF_ZONE(0.0, 0.0, GRAIN_ZONE_START, GRAIN_ZONE_FULL);
     KF_END_TOPIC(ID_GRAIN_END);
+    KF_TOPIC("Texture - grain and halo", ID_DETAIL_START);
+    KF_SLIDER("Shadows - grain in darks", 0, 2, 0, 2, 1, SHADOW);
+    KF_SLIDER("Mids - grain in midtones", 0, 2, 0, 2, 1, MIDDLE);
+    KF_SLIDER("Highs - grain in highlights", 0, 2, 0, 2, 0.75, LIGHT);
+    KF_SLIDER("Edge - protect bright areas", 0, 1, 0, 1, 0.85, HAL_EDGE);
+    KF_SLIDER("Red spread - widen red halo", 0, 1, 0, 1, 0.65, HAL_RED);
+    KF_END_TOPIC(ID_DETAIL_END);
+    KF_TOPIC("8 Film Response - tone & colour", ID_RESP_START);
+    AEFX_CLR_STRUCT(def); PF_ADD_CHECKBOXX("On - enable stock and curve",TRUE,PF_ParamFlag_SUPERVISE,ID_RESP_ON);
+    KF_SLIDER("Roll-off - soften highlights", 0, 1, 0, 1, 0, SHOULDER);
+    KF_SLIDER("Toe - deepen shadows", 0, 1, 0, 1, 0, TOE);
+    KF_SLIDER("Contrast - separate tones", -0.8, 0.8, -0.8, 0.8, 0, CONTRAST);
+    KF_SLIDER("Saturation - colour strength", -1, 1, -1, 1, 0, SAT);
+    KF_SLIDER("Density - tame vivid colours", 0, 1, 0, 1, 0, DENSITY);
+    KF_SLIDER("Midtones - cool to warm", -1, 1, -1, 1, 0, SHIFT);
+    KF_SLIDER("Fade - lift blacks", 0, 1, 0, 1, 0, FADE);
+    KF_END_TOPIC(ID_RESP_END);
 
-    // custom comp-window UI (the zone overlay); zero size = it only draws over the picture, no extra panel
-    {
+    if (in_data->appl_id != kAppID_Premiere) {
         PF_CustomUIInfo ci;
         AEFX_CLR_STRUCT(ci);
         ci.events = PF_CustomEFlag_LAYER | PF_CustomEFlag_COMP;
@@ -215,6 +350,8 @@ struct KFGlow {
     int on; float threshold, intensity, radius, blur, stretch, stretch_angle, tint[3]; KFZone zone;
 };
 struct KFInfo {
+    int stock,optic,anam,format,resp_on;
+    float shadow,middle,light,hal_edge,hal_red,shoulder,toe,contrast,sat,density,shift,fade;
     int input_space;               // 1 sRGB, 2 Rec.709, 3 Linear (popup value)
     double px, py;                 // zone centre in layer pixels at the current resolution (AE scales point params itself)
     float roundness;               // shared zone roundness
@@ -231,7 +368,8 @@ struct KFInfo {
 
 // Every parameter the effect reads (group start/end markers are not read).
 static const int kReadParams[] = {
-    KF_ZONE_CENTER, KF_ZONE_ROUNDNESS, KF_INPUT_SPACE, KF_MIX, KF_SHOW_ZONES,
+    KF_STOCK, KF_OPTIC, KF_ANAM, KF_FORMAT, KF_RESP_ON, KF_SHADOW, KF_MIDDLE, KF_LIGHT, KF_HAL_EDGE, KF_HAL_RED, KF_SHOULDER, KF_TOE, KF_CONTRAST, KF_SAT, KF_DENSITY, KF_SHIFT, KF_FADE,
+    KF_ZONE_CENTER, KF_ZONE_ROUNDNESS, KF_INPUT_SPACE, KF_MIX, KF_COMPARE, KF_SHOW_ZONES,
     KF_LENS_ON, KF_LENS_AMOUNT, KF_LENS_AUTOZOOM, KF_LENS_ZOOM, KF_LENS_EDGE, KF_LENS_ZONE_START, KF_LENS_ZONE_FULL,
     KF_CA_ON, KF_CA_AMOUNT, KF_CA_BLUR, KF_CA_ZONE_START, KF_CA_ZONE_FULL,
     KF_LB_ON, KF_LB_TYPE, KF_LB_AMOUNT, KF_LB_ANGLE, KF_LB_ZONE_START, KF_LB_ZONE_FULL,
@@ -247,30 +385,47 @@ static KFGlow glow_from(const PF_ParamDef* const* p, int on, int thr, int inten,
 {
     KFGlow g;
     g.on = p[on]->u.bd.value != 0;
-    g.threshold = (float)p[thr]->u.fs_d.value;
-    g.intensity = (float)p[inten]->u.fs_d.value;
-    g.radius = (float)p[rad]->u.fs_d.value;
-    g.blur = (float)p[blur]->u.fs_d.value;
-    g.stretch = (float)p[stretch]->u.fs_d.value;
+    g.threshold = read_slider(thr, p[thr]->u.fs_d.value);
+    g.intensity = read_slider(inten, p[inten]->u.fs_d.value);
+    g.radius = read_slider(rad, p[rad]->u.fs_d.value);
+    g.blur = read_slider(blur, p[blur]->u.fs_d.value);
+    g.stretch = read_slider(stretch, p[stretch]->u.fs_d.value);
     g.stretch_angle = (float)(p[ang]->u.ad.value / 65536.0);
     g.tint[0] = p[tint]->u.cd.value.red / 255.f;
     g.tint[1] = p[tint]->u.cd.value.green / 255.f;
     g.tint[2] = p[tint]->u.cd.value.blue / 255.f;
-    g.zone.start = (float)p[zs]->u.fs_d.value;
-    g.zone.full = (float)p[zf]->u.fs_d.value;
+    g.zone.start = read_slider(zs, p[zs]->u.fs_d.value);
+    g.zone.full = read_slider(zf, p[zf]->u.fs_d.value);
     return g;
 }
 
 static KFInfo info_from(const PF_ParamDef* const* p, const PF_InData* in_data)
 {
     KFInfo i;
-    auto F = [&](int k) { return (float)p[k]->u.fs_d.value; };
+    auto F = [&](int k) { return read_slider(k, p[k]->u.fs_d.value); };
     auto B = [&](int k) { return (int)(p[k]->u.bd.value != 0); };
+    i.stock = p[KF_STOCK]->u.pd.value;
+    i.optic = p[KF_OPTIC]->u.pd.value;
+    i.anam = p[KF_ANAM]->u.pd.value;
+    i.format = p[KF_FORMAT]->u.pd.value;
+    i.resp_on = B(KF_RESP_ON);
+    i.shadow = F(KF_SHADOW);
+    i.middle = F(KF_MIDDLE);
+    i.light = F(KF_LIGHT);
+    i.hal_edge = F(KF_HAL_EDGE);
+    i.hal_red = F(KF_HAL_RED);
+    i.shoulder = F(KF_SHOULDER);
+    i.toe = F(KF_TOE);
+    i.contrast = F(KF_CONTRAST);
+    i.sat = F(KF_SAT);
+    i.density = F(KF_DENSITY);
+    i.shift = F(KF_SHIFT);
+    i.fade = F(KF_FADE);
     i.input_space = p[KF_INPUT_SPACE]->u.pd.value;
     i.px = p[KF_ZONE_CENTER]->u.td.x_value / 65536.0;
     i.py = p[KF_ZONE_CENTER]->u.td.y_value / 65536.0;
     i.roundness = F(KF_ZONE_ROUNDNESS);
-    i.mix = F(KF_MIX);
+    i.mix = B(KF_COMPARE) ? 0.f : F(KF_MIX);
     i.show_zones = B(KF_SHOW_ZONES);
 
     i.lens_on = B(KF_LENS_ON); i.lens_amount = F(KF_LENS_AMOUNT); i.lens_autozoom = B(KF_LENS_AUTOZOOM);
@@ -303,6 +458,54 @@ static inline int popup_index(int v, int n) { v -= 1; return v < 0 ? 0 : (v >= n
 
 // cw/ch: size of the picture the core works on; ox/oy: where that picture starts in layer coordinates.
 // The centre is normalised against the real buffer, not in_data->width (which can differ in SmartFX / at reduced resolution).
+// Creative profiles. They are offsets to the selected look, never written over keyframes.
+static void apply_profiles(const KFInfo& i,kf::Params& p) {
+    struct Lens { float bend,fringe,soft,falloff; };
+    static constexpr Lens lenses[]={{0,0,0,0},{-.012f,.06f,0,.1f},{.048f,.51f,.18f,.5f},
+                                   {.12f,.78f,.24f,.75f},{.009f,.04f,.33f,.2f}};
+    auto l=lenses[popup_index(i.optic,5)];
+    static constexpr float ratios[]={1,1.33f,1.5f,2};
+    p.squeeze=ratios[popup_index(i.anam,4)];
+    if(p.squeeze>1){
+        float power=p.squeeze-1;
+        l.bend+=.09f*power;
+        p.bloom_intensity=(p.bloom_enable?p.bloom_intensity:0.f)+.18f*power;
+        p.bloom_enable=true; p.bloom_stretch=std::max(p.bloom_stretch,power*.85f);
+    }
+    auto add=[](bool& enabled,float& value,float offset) {
+        if(offset!=0){value=(enabled?value:0.f)+offset; enabled=true;}
+    };
+    add(p.lens_enable,p.lens_amount,l.bend);
+    add(p.ca_enable,p.ca_amount,l.fringe);
+    add(p.lblur_enable,p.lblur_amount,l.soft);
+    add(p.vig_enable,p.vig_amount,l.falloff);
+    int format=popup_index(i.format,6);
+    static constexpr float sizes[]={1,.72f,1.35f,2.1f,1,1};
+    static constexpr float amounts[]={1,.8f,1.12f,1.32f,1,1};
+    p.emulsion=i.format>0 && format!=4;
+    // Keep fine formats untouched. In Preset size, ramp in smoothly for
+    // coarse grains (16mm Diary and Super 8), independent of output resolution.
+    const float coarseMix = em_sat((p.grain_size - 1.1f) / .45f);
+    p.grain_peak_control = format==3 ? 1.f : format==2 ? .75f :
+        ((format==0 || format==5) && p.emulsion ? coarseMix*coarseMix*(3.f-2.f*coarseMix) : 0.f);
+    p.grain_size*=sizes[format]; p.grain_amount*=amounts[format];
+    p.shadow=i.shadow;p.middle=i.middle;p.light=i.light;
+    p.haloEdge=i.hal_edge;p.haloRed=i.hal_red;
+    struct Stock {float shoulder,toe,contrast,sat,density,warm,fade;};
+    static constexpr Stock stocks[]={{0,0,0,0,0,0,0},{.36f,.15f,.12f,.06f,.18f,.04f,0},
+        {.62f,.22f,-.08f,-.09f,.12f,-.11f,.05f},{.51f,.38f,.26f,.13f,.27f,.16f,.12f},
+        {.38f,.35f,.31f,-1,0,0,.04f}};
+    int s=popup_index(i.stock,5);
+    auto a=stocks[s];
+    p.shoulder=em_sat(a.shoulder+i.shoulder); p.toe=em_sat(a.toe+i.toe);
+    p.contrast=std::clamp(1+a.contrast+i.contrast,.2f,2.f);
+    p.saturation=std::clamp(1+a.sat+i.sat,0.f,2.f);
+    p.density=em_sat(a.density+i.density);p.shift=std::clamp(a.warm+i.shift*.5f,-.6f,.6f);
+    p.fade=em_sat(a.fade+i.fade);
+    p.response=i.resp_on && (s||i.shoulder||i.toe||i.contrast||i.sat||i.density||i.shift||i.fade);
+    if(p.response && s==4 && !i.sat)p.grain_color=0;
+}
+
 static kf::Params make_params(const KFInfo& i, int cw, int ch, double ox, double oy)
 {
     kf::Params p;
@@ -312,7 +515,7 @@ static kf::Params make_params(const KFInfo& i, int cw, int ch, double ox, double
     p.zone_center_x = (float)((i.px - ox) / (cw > 0 ? cw : 1));
     p.zone_center_y = (float)((i.py - oy) / (ch > 0 ? ch : 1));
     p.zone_roundness = i.roundness;
-    p.show_zones = i.show_zones != 0;
+    p.show_zones = false; // Guides never enter any host pixel buffer.
 
     p.lens_enable = i.lens_on != 0;
     p.lens_amount = i.lens_amount;
@@ -328,8 +531,7 @@ static kf::Params make_params(const KFInfo& i, int cw, int ch, double ox, double
     p.ca_zone.start = i.ca_zone.start; p.ca_zone.full = i.ca_zone.full;
 
     p.lblur_enable = i.lb_on != 0;
-    { static const kf::LensBlurType lt[4] = {kf::LensBlurType::Soft, kf::LensBlurType::Radial, kf::LensBlurType::Swirl, kf::LensBlurType::Directional};
-      p.lblur_type = lt[popup_index(i.lb_type, 4)]; }
+    p.lblur_type = static_cast<kf::LensBlurType>(popup_index(i.lb_type, 7));
     p.lblur_amount = i.lb_amount;
     p.lblur_angle = i.lb_angle;
     p.lblur_zone.start = i.lb_zone.start; p.lblur_zone.full = i.lb_zone.full;
@@ -361,6 +563,7 @@ static kf::Params make_params(const KFInfo& i, int cw, int ch, double ox, double
     p.grain_animate = i.g_animate != 0;
     p.grain_zone.start = i.g_zone.start; p.grain_zone.full = i.g_zone.full;
     p.frame = i.frame;
+    apply_profiles(i,p);
     return p;
 }
 
@@ -395,6 +598,29 @@ static void run_core(PF_InData* in_data, const PF_EffectWorld* in, PF_EffectWorl
     if (cw <= 0 || ch <= 0) return;
     const Fmt fmt = detect_fmt(in_data, output);
 
+    // Byte-exact bypass including hidden RGB, HDR and premultiplied samples.
+    if (info.mix<=0 && dx==0 && dy==0 && output->width==cw && output->height==ch) {
+        const size_t stride=size_t(cw)*(fmt==Fmt::P8?4:fmt==Fmt::P16?8:16);
+        for(int y=0;y<ch;++y)
+            std::memmove((char*)output->data+ptrdiff_t(y)*output->rowbytes,
+                         (const char*)in->data+ptrdiff_t(y)*in->rowbytes,stride);
+        return;
+    }
+#ifdef KF_PREM_METAL
+    // Premiere may deliver ordinary BGRA float frames instead of invoking xGPUFilterEntry.
+    if (fmt==Fmt::PREM32 && cw>=64 && ch>=64 && dx==0 && dy==0 &&
+        output->width==cw && output->height==ch && in->rowbytes>=cw*16 && output->rowbytes>=cw*16) {
+        const auto kp=make_params(info,cw,ch,in_ox,in_oy);
+        std::vector<KFGpuPass> passes;
+        auto fp=kf_make_frame_params(kp,cw,ch,&passes);
+        KFPlan plan;
+        const bool heavy=kf_heavy_needed(kp);
+        if (!heavy || kf_build_heavy_plan(kp,cw,ch,7,plan)) {
+            if(heavy){fp.applyVig=0; fp.hasCur=1;}
+            if(kf_metal_host_frame(in,output,fp,passes,heavy?&plan:nullptr)) return;
+        }
+    }
+#endif
     kf::Buf src(cw, ch, 4), dst;
     switch (fmt) {
         case Fmt::P8:
@@ -548,12 +774,6 @@ static inline void core_to_gpu_pix(const float* c, float* p)
     p[0] = c[2] * a; p[1] = c[1] * a; p[2] = c[0] * a; p[3] = a;
 }
 
-// Everything is on the GPU now, except the burned-in Show Zones rings (a preview aid): those still use the CPU stage.
-static bool gpu_full_ok(const KFInfo& i)
-{
-    return !i.show_zones;
-}
-
 static KFGpuFrameParams make_frame_params(const KFInfo& i, int w, int h, double ox, double oy, std::vector<KFGpuPass>* passes = nullptr)
 {
     return kf_make_frame_params(make_params(i, w, h, ox, oy), w, h, passes);
@@ -604,7 +824,7 @@ static PF_Err SmartRenderGPU(PF_InData* in_data, PF_OutData* out_data, PF_SmartR
             ctx.ox = (double)in_w->origin_x; ctx.oy = (double)in_w->origin_y;
             const bool same_area = ctx.dx == 0 && ctx.dy == 0 && in_w->width == out_w->width && in_w->height == out_w->height;
             bool done = false;
-            if (same_area && gpu_full_ok(*info)) {
+            if (same_area) {
                 std::vector<KFGpuPass> passes;
                 KFGpuFrameParams fp = make_frame_params(*info, in_w->width, in_w->height, ctx.ox, ctx.oy, &passes);
                 const kf::Params kp = make_params(*info, in_w->width, in_w->height, ctx.ox, ctx.oy);
@@ -633,7 +853,7 @@ static PF_Err SmartRenderGPU(PF_InData* in_data, PF_OutData* out_data, PF_SmartR
 // ---- Premiere GPU bridge: the same KFInfo, built from the values Premiere hands to a GPU filter (no PF_ParamDef there) ----
 static bool kf_is_group_marker(int k)
 {
-    static const int m[] = {KF_ZONES_START, KF_ZONES_END, KF_LENS_START, KF_LENS_END, KF_CA_START, KF_CA_END, KF_LB_START, KF_LB_END,
+    static const int m[] = {KF_DETAIL_START,KF_DETAIL_END,KF_RESP_START,KF_RESP_END,KF_ZONES_START, KF_ZONES_END, KF_LENS_START, KF_LENS_END, KF_CA_START, KF_CA_END, KF_LB_START, KF_LB_END,
                             KF_VIG_START, KF_VIG_END, KF_BLOOM_START, KF_BLOOM_END, KF_HAL_START, KF_HAL_END, KF_GRAIN_START, KF_GRAIN_END};
     for (int x : m) if (x == k) return true;
     return false;
@@ -657,13 +877,19 @@ static bool kf_prem_map(const KFPremValue* v, int count, KFPremValue* av)
 struct KFPremReader {
     const KFPremValue* av; bool ok = true;
     double num(int k) { if (av[k].type != 1 && av[k].type != 3) { ok = false; return 0; } return av[k].num; }   // 1 float/bool, 3 integer (also carries .raw)
-    float f(int k) { return (float)num(k); }
+    float f(int k) { return read_slider(k, num(k)); }
     int b(int k) { return num(k) != 0.0; }
-    int pop(int k) { return (int)std::lround(num(k)); }                 // 1-based like the After Effects popup
+    int pop(int k) { return 1 + (int)std::lround(num(k)); }  // Premiere GPU menus start at zero. KFInfo starts at one.
     float angle(int k) { double d = num(k); return (float)(std::fabs(d) > 100000.0 ? d / 65536.0 : d); }   // degrees (fixed-point would be huge)
-    void colour(int k, float* o) {                                      // raw integer 0xAARRGGBB
+    void colour(int k, float* o) {                                      // ARGB8 or four 16-bit lanes
         if (av[k].type != 3) { ok = false; o[0] = o[1] = o[2] = 1.f; return; }
         const unsigned long long c = av[k].raw;
+        // Premiere 27 stores the 8-bit picker values in the high byte of
+        // each 16-bit channel. Use the actual integer type, even for black.
+        if (av[k].wideInteger) {
+            for (int j=0; j<3; ++j) o[j]=float((c >> (40-16*j)) & 255u)/255.f;
+            return;
+        }
         o[0] = ((c >> 16) & 255) / 255.f; o[1] = ((c >> 8) & 255) / 255.f; o[2] = (c & 255) / 255.f;
     }
 };
@@ -678,10 +904,27 @@ static bool kf_info_from_values(const KFPremValue* av, int w, int h, int frame, 
         g.zone.start = R.f(zs); g.zone.full = R.f(zf);
         return g;
     };
+    i.stock = R.pop(KF_STOCK);
+    i.optic = R.pop(KF_OPTIC);
+    i.anam = R.pop(KF_ANAM);
+    i.format = R.pop(KF_FORMAT);
+    i.resp_on = R.b(KF_RESP_ON);
+    i.shadow = R.f(KF_SHADOW);
+    i.middle = R.f(KF_MIDDLE);
+    i.light = R.f(KF_LIGHT);
+    i.hal_edge = R.f(KF_HAL_EDGE);
+    i.hal_red = R.f(KF_HAL_RED);
+    i.shoulder = R.f(KF_SHOULDER);
+    i.toe = R.f(KF_TOE);
+    i.contrast = R.f(KF_CONTRAST);
+    i.sat = R.f(KF_SAT);
+    i.density = R.f(KF_DENSITY);
+    i.shift = R.f(KF_SHIFT);
+    i.fade = R.f(KF_FADE);
     i.input_space = R.pop(KF_INPUT_SPACE);
     if (av[KF_ZONE_CENTER].type != 2) R.ok = false;
     i.px = av[KF_ZONE_CENTER].x * w; i.py = av[KF_ZONE_CENTER].y * h;      // Premiere points are 0..1
-    i.roundness = R.f(KF_ZONE_ROUNDNESS); i.mix = R.f(KF_MIX); i.show_zones = R.b(KF_SHOW_ZONES);
+    i.roundness = R.f(KF_ZONE_ROUNDNESS); i.mix = R.b(KF_COMPARE) ? 0.f : R.f(KF_MIX); i.show_zones = R.b(KF_SHOW_ZONES);
     i.lens_on = R.b(KF_LENS_ON); i.lens_amount = R.f(KF_LENS_AMOUNT); i.lens_autozoom = R.b(KF_LENS_AUTOZOOM);
     i.lens_zoom = R.f(KF_LENS_ZOOM); i.lens_edge = R.pop(KF_LENS_EDGE); i.lens_zone = {R.f(KF_LENS_ZONE_START), R.f(KF_LENS_ZONE_FULL)};
     i.ca_on = R.b(KF_CA_ON); i.ca_amount = R.f(KF_CA_AMOUNT); i.ca_blur = R.f(KF_CA_BLUR); i.ca_zone = {R.f(KF_CA_ZONE_START), R.f(KF_CA_ZONE_FULL)};
@@ -709,7 +952,6 @@ bool kf_prem_prepare(const KFPremValue* v, int count, int w, int h, int frame, u
     if (!kf_prem_map(v, count, av)) return false;
     KFInfo info;
     if (!kf_info_from_values(av, w, h, frame, info)) return false;
-    if (!gpu_full_ok(info)) return false;                                   // Show Zones burns rings in on the CPU path
     fp = make_frame_params(info, w, h, 0.0, 0.0, &passes);
     const kf::Params kp = make_params(info, w, h, 0.0, 0.0);
     if (!kf_heavy_needed(kp)) return true;
@@ -722,7 +964,7 @@ bool kf_prem_prepare(const KFPremValue* v, int count, int w, int h, int frame, u
 // ---- zone overlay in the comp window (After Effects only; Premiere has no comp-window overlay, use the Show Zones checkbox) ----
 // Geometry mirrors the core: d = lerp(oval, circle, roundness); along direction (cos t, sin t) the distance grows linearly
 // with the radius, so the point on the ring of level L is simply r = L / k(t).
-struct KFRingGeom { double cx, cy, hw, hh, round; };
+struct KFRingGeom { double cx, cy, hw, hh, round; bool portrait=false; };
 
 static void kf_ring_point(const KFRingGeom& g, double theta, double level, double* x, double* y)
 {
@@ -731,8 +973,8 @@ static void kf_ring_point(const KFRingGeom& g, double theta, double level, doubl
     const double k_oval = std::hypot(c / g.hw, s / g.hh) * 0.70710678118654752;
     const double k = k_oval * (1.0 - g.round) + (1.0 / Ra) * g.round;
     const double r = level / (k > 1e-12 ? k : 1e-12);
-    *x = g.cx + r * c;
-    *y = g.cy + r * s;
+    *x = g.cx + r * c / (g.portrait ? 1.23 : 1.0);
+    *y = g.cy + r * s / (g.portrait ? 0.52 : 1.0);
 }
 
 struct KFDrawbot {
@@ -742,7 +984,7 @@ struct KFDrawbot {
     DRAWBOT_PathSuiteCurrent* path_suiteP;
 };
 
-struct KFOverlayRing { bool active; KFZone z; float r, g, b; };
+struct KFOverlayRing { bool active; KFZone z; float r, g, b; bool portrait=false; };
 
 // Same colours and "is this effect doing anything" rules as the burned-in rings in the core.
 static int kf_overlay_rings(const KFInfo& i, KFOverlayRing out[7])
@@ -750,7 +992,7 @@ static int kf_overlay_rings(const KFInfo& i, KFOverlayRing out[7])
     const KFOverlayRing specs[7] = {
         {i.lens_on && i.lens_amount != 0.f, i.lens_zone, 0.f, 0.9f, 1.f},
         {i.ca_on && i.ca_amount != 0.f, i.ca_zone, 1.f, 0.2f, 0.9f},
-        {i.lb_on && i.lb_amount > 0.f, i.lb_zone, 1.f, 0.6f, 0.f},
+        {i.lb_on && i.lb_amount > 0.f, i.lb_zone, 1.f, 0.6f, 0.f, i.lb_type==7},
         {i.vig_on && i.vig_amount != 0.f, i.vig_zone, 1.f, 1.f, 0.2f},
         {i.bloom.on && i.bloom.intensity > 0.f, i.bloom.zone, 0.5f, 0.75f, 1.f},
         {i.hal.on && i.hal.intensity > 0.f, i.hal.zone, 1.f, 0.2f, 0.2f},
@@ -800,6 +1042,7 @@ static PF_Err DrawOverlay(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     if (in_data->width <= 0 || in_data->height <= 0) return err;
 
     const KFInfo info = info_from(params, in_data);
+    if (!info.show_zones) return err;
     KFOverlayRing rings[7];
     const int n = kf_overlay_rings(info, rings);
     if (n == 0) return err;                       // nothing to show: no zones set
@@ -826,6 +1069,7 @@ static PF_Err DrawOverlay(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     if (!err) {
         try {
             for (int k = 0; k < n; ++k) {
+                g.portrait=rings[k].portrait;
                 DRAWBOT_ColorRGBA col; col.red = rings[k].r; col.green = rings[k].g; col.blue = rings[k].b; col.alpha = 0.95f;
                 const float s = rings[k].z.start, f = std::max(rings[k].z.full, rings[k].z.start);
                 if (s > 0.f) ERR(kf_stroke_ring(in_data, ev, dbs, supplier, surface, g, s, true, col, 1.5f));
@@ -869,8 +1113,8 @@ extern "C" DllExport PF_Err PluginDataEntryFunction2(
     PF_Err result = PF_Err_INVALID_CALLBACK;
     result = PF_REGISTER_EFFECT_EXT2(
         inPtr, inPluginDataCallBackPtr,
-        "Kaptains Film Look",          // Name
-        "KAPTAIN KaptainsFilmLook",   // Match name (unique, never change)
+        "Kaptains Film Look 0.4",          // Name
+        "KAPTAIN KaptainsFilmLook04",   // Match name (unique, never change)
         "Kaptain",               // Category
         AE_RESERVED_INFO,
         "EffectMain",
@@ -883,6 +1127,22 @@ PF_Err EffectMain(PF_Cmd cmd, PF_InData* in_data, PF_OutData* out_data, PF_Param
     PF_Err err = PF_Err_NONE;
     try {
         switch (cmd) {
+            case PF_Cmd_UPDATE_PARAMS_UI: err=update_panel(in_data,params); break;
+            case PF_Cmd_USER_CHANGED_PARAM:
+                if (extra && static_cast<PF_UserChangedParamExtra*>(extra)->param_index == KF_APPLY_LOOK)
+                    apply_look(params, out_data);
+                else if (extra && static_cast<PF_UserChangedParamExtra*>(extra)->param_index==KF_FORMAT &&
+                         params[KF_FORMAT]->u.pd.value==6) {
+                    // Initialise sliders once. Rendering always honours manual changes and keyframes.
+                    const auto& g=kf::looks[9];
+                    auto set=[&](int k, double v){
+                        params[k]->u.fs_d.value=static_cast<PF_FpShort>(v*ui_scale(k));
+                        params[k]->uu.change_flags=PF_ChangeFlag_CHANGED_VALUE;
+                    };
+                    set(KF_GRAIN_AMOUNT,g.grain); set(KF_GRAIN_SIZE,g.size);
+                    set(KF_GRAIN_ROUGHNESS,g.roughness); set(KF_GRAIN_COLOR,g.colour);
+                }
+                break;
             case PF_Cmd_ABOUT: err = About(in_data, out_data, params, output); break;
             case PF_Cmd_GLOBAL_SETUP: err = GlobalSetup(in_data, out_data, params, output); break;
             case PF_Cmd_PARAMS_SETUP: err = ParamsSetup(in_data, out_data, params, output); break;

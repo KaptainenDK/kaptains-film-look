@@ -3,7 +3,11 @@
 // Kaptains Film Look - Metal kernels (text). The struct KFGpuFrameParams is prepended from KF_FRAME_FIELDS at start-up.
 // This text is also compiled as plain C++ by tests/gpu_kernel_test.cpp and compared with the CPU core.
 #pragma once
-static const char* kKFKernelMSL = R"MSL(
+#define KF_SHARED(...) #__VA_ARGS__
+static const char* kKFKernelMSL =
+#include "../../Kode/core/kf_emulsion.inc"
+#undef KF_SHARED
+R"MSL(
 struct KFCopyParams { uint width; uint height; uint srcPitch; uint dstPitch; };
 kernel void KFCopyKernel(device const float4* src [[buffer(0)]],
                          device float4* dst [[buffer(1)]],
@@ -98,6 +102,27 @@ kernel void KFNoiseH(device float* hb [[buffer(0)]],
     hb[gid.y * P.width + gid.x] = acc;
 }
 
+#ifdef __METAL_VERSION__
+// Generate each noise sample once per 256-pixel tile, including the halo.
+// Even inactive lanes on the right edge must reach the barrier.
+kernel void KFNoiseTile(device float* hb [[buffer(0)]],
+                        constant float* kw [[buffer(1)]],
+                        constant KFGpuNoiseParams& P [[buffer(2)]],
+                        uint2 gid [[thread_position_in_grid]],
+                        uint lane [[thread_index_in_threadgroup]])
+{
+    threadgroup float row[768];
+    uint r=P.radius, base=gid.x-lane+100000u-r, ny=gid.y+100000u-r;
+    for(uint i=lane;i<256u+2u*r;i+=256u)
+        row[i]=kf_gauss_noise(base+i,ny,P.seed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(gid.x>=P.width)return;
+    float acc=0.0f;
+    for(uint i=0;i<=2u*r;++i)acc+=kw[i]*row[lane+i];
+    hb[gid.y*P.width+gid.x]=acc;
+}
+#endif
+
 // Vertical gaussian over the horizontal result, scaled to unit variance, weighted and accumulated into the layer field.
 kernel void KFNoiseV(device float* out [[buffer(0)]],
                      device const float* hb [[buffer(1)]],
@@ -117,24 +142,24 @@ kernel void KFNoiseV(device float* out [[buffer(0)]],
 // Pixels are float4 in B, G, R, A order, premultiplied (After Effects GPU worlds).
 // cur (hasCur != 0): linear R,G,B,A straight-alpha picture after the heavy effects; the source is then only used for the Mix reference.
 // fieldS = shared noise, fieldR / fieldG / fieldB = independent noise per channel (only read when gColor != 0).
-kernel void KFFrameKernel(device const float4* src [[buffer(0)]],
-                          device float4* dst [[buffer(1)]],
-                          constant KFGpuFrameParams& P [[buffer(2)]],
-                          device const float* fieldS [[buffer(3)]],
-                          device const float* fieldR [[buffer(4)]],
-                          device const float* fieldG [[buffer(5)]],
-                          device const float* fieldB [[buffer(6)]],
-                          device const float4* cur [[buffer(7)]],
-                          uint2 gid [[thread_position_in_grid]])
+inline float4 kf_final_pixel(device const float4* src,
+                          constant KFGpuFrameParams& P,
+                          device const float* fieldS,
+                          device const float* fieldR,
+                          device const float* fieldG,
+                          device const float* fieldB,
+                          device const float4* cur,
+                          uint2 gid)
 {
-    if (gid.x >= P.width || gid.y >= P.height) return;
-    float4 s = src[gid.y * P.srcPitch + gid.x];
-    if (P.applyVig == 0 && P.applyGrain == 0 && P.hasCur == 0) { dst[gid.y * P.dstPitch + gid.x] = s; return; }
+    bool onlyCur=P.hasCur!=0 && P.mix==1.f;
+    float4 s = onlyCur ? float4(0.f,0.f,0.f,0.f) : src[gid.y * P.srcPitch + gid.x];
+    if (P.mix <= 0.0f || (P.applyVig == 0 && P.applyGrain == 0 && P.hasCur == 0 && P.response == 0)) return s;
 
     float a = s.w;
     float r = s.z, g = s.y, b = s.x;
     if (a > 0.0f && a < 1.0f) { r /= a; g /= a; b /= a; }              // straight colour, like the core
-    float lr = kf_dec(r, P.inputSpace), lg = kf_dec(g, P.inputSpace), lb = kf_dec(b, P.inputSpace);
+    float lr=0,lg=0,lb=0;
+    if(!onlyCur){lr=kf_dec(r,P.inputSpace);lg=kf_dec(g,P.inputSpace);lb=kf_dec(b,P.inputSpace);}
     float pr = lr, pg = lg, pb = lb;
     float ao = a;
     if (P.hasCur != 0) {                                                 // heavy chain: picture + alpha come from the linear buffer
@@ -160,6 +185,12 @@ kernel void KFFrameKernel(device const float4* src [[buffer(0)]],
         pr *= gain; pg *= gain; pb *= gain;
     }
 
+    if(P.response) {
+        float lum=.2126f*pr+.7152f*pg+.0722f*pb;
+        pr=em_response(pr,lum,P.shoulder,P.toe,P.contrast,P.saturation,P.density,P.shift,P.fade,1.f);
+        pg=em_response(pg,lum,P.shoulder,P.toe,P.contrast,P.saturation,P.density,P.shift,P.fade,0.f);
+        pb=em_response(pb,lum,P.shoulder,P.toe,P.contrast,P.saturation,P.density,P.shift,P.fade,-1.f);
+    }
     if (P.applyGrain != 0) {                                             // 7: grain, applied in sRGB-encoded values
         float l = 0.2126f * pr + 0.7152f * pg + 0.0722f * pb;
         float lp = min(max(kf_enc(max(l, 0.0f), 1), 0.0f), 1.0f);
@@ -171,9 +202,31 @@ kernel void KFFrameKernel(device const float4* src [[buffer(0)]],
         }
         float amp = P.gAmp0 * (1.0f + (4.0f * lp * (1.0f - lp) - 1.0f) * P.gBias) * zw;
         uint fi = gid.y * P.width + gid.x;
+        float nr,ng,nb;
+        if(P.applyGrain==2) {
+            amp*=em_tone(lp,P.shadow,P.middle,P.light);
+            nr=P.gWs*em_layer(gid.x,gid.y,P.freq,P.seed,P.fine,P.coarse,P.peakControl);
+            ng=nr; nb=nr;
+            if(P.gColor) {
+                nr+=P.gWi*em_field(gid.x,gid.y,P.freq,P.seed+3571u);
+                ng+=P.gWi*em_field(gid.x,gid.y,P.freq,P.seed+7142u);
+                nb+=P.gWi*em_field(gid.x,gid.y,P.freq,P.seed+10713u);
+            }
+            nr=em_soft_peak(nr,P.peakControl);
+            ng=em_soft_peak(ng,P.peakControl);
+            nb=em_soft_peak(nb,P.peakControl);
+        } else {
         float nS = fieldS[fi];
-        float nr = P.gWs * nS, ng = nr, nb = nr;
+        nr = P.gWs * nS; ng = nr; nb = nr;
         if (P.gColor != 0) { nr += P.gWi * fieldR[fi]; ng += P.gWi * fieldG[fi]; nb += P.gWi * fieldB[fi]; }
+        }
+        // At full strength the sRGB grain output is already encoded.
+        if(P.mix==1.f && P.inputSpace==1){
+            float rr=max(0.f,kf_enc(pr,1)+nr*amp);
+            float gg=max(0.f,kf_enc(pg,1)+ng*amp);
+            float bb=max(0.f,kf_enc(pb,1)+nb*amp);
+            return float4(bb*ao,gg*ao,rr*ao,ao);
+        }
         pr = max(0.0f, kf_dec(kf_enc(pr, 1) + nr * amp, 1));
         pg = max(0.0f, kf_dec(kf_enc(pg, 1) + ng * amp, 1));
         pb = max(0.0f, kf_dec(kf_enc(pb, 1) + nb * amp, 1));
@@ -182,6 +235,37 @@ kernel void KFFrameKernel(device const float4* src [[buffer(0)]],
     float m = P.mix;
     float orr = lr + (pr - lr) * m, og = lg + (pg - lg) * m, ob = lb + (pb - lb) * m;
     orr = kf_enc(orr, P.inputSpace); og = kf_enc(og, P.inputSpace); ob = kf_enc(ob, P.inputSpace);
-    dst[gid.y * P.dstPitch + gid.x] = float4(ob * ao, og * ao, orr * ao, ao);
+    return float4(ob * ao, og * ao, orr * ao, ao);
 }
+
+kernel void KFFrameKernel(device const float4* src [[buffer(0)]],
+                          device float4* dst [[buffer(1)]],
+                          constant KFGpuFrameParams& P [[buffer(2)]],
+                          device const float* fieldS [[buffer(3)]],
+                          device const float* fieldR [[buffer(4)]],
+                          device const float* fieldG [[buffer(5)]],
+                          device const float* fieldB [[buffer(6)]],
+                          device const float4* cur [[buffer(7)]],
+                          uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= P.width || gid.y >= P.height) return;
+    dst[gid.y * P.dstPitch + gid.x] = kf_final_pixel(src,P,fieldS,fieldR,fieldG,fieldB,cur,gid);
+}
+
+#ifdef __METAL_VERSION__
+// Write directly into Premiere's pitched half buffer. All math stays in float.
+kernel void KFFrameToHalf(device const float4* src [[buffer(0)]],
+                          device half4* dst [[buffer(1)]],
+                          constant KFGpuFrameParams& P [[buffer(2)]],
+                          device const float* fieldS [[buffer(3)]],
+                          device const float* fieldR [[buffer(4)]],
+                          device const float* fieldG [[buffer(5)]],
+                          device const float* fieldB [[buffer(6)]],
+                          device const float4* cur [[buffer(7)]],
+                          uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= P.width || gid.y >= P.height) return;
+    dst[gid.y * P.dstPitch + gid.x] = half4(kf_final_pixel(src,P,fieldS,fieldR,fieldG,fieldB,cur,gid));
+}
+#endif
 )MSL";

@@ -13,6 +13,8 @@
     X(float, cx) X(float, cy) X(float, roundness) \
     X(int, applyGrain) X(int, gEverywhere) X(int, gColor) \
     X(float, gAmp0) X(float, gBias) X(float, gWs) X(float, gWi) X(float, gZoneStart) X(float, gZoneFull) \
+    X(int, response) X(float, shoulder) X(float, toe) X(float, contrast) X(float, saturation) X(float, density) X(float, shift) X(float, fade) \
+    X(float, shadow) X(float, middle) X(float, light) X(float, freq) X(float, fine) X(float, coarse) X(float, peakControl) X(unsigned int, seed) \
     X(int, hasCur) /* 1: the picture comes from the linear working buffer `cur` (heavy chain), not from the source */
 
 #define KF_NOISE_FIELDS(X) \
@@ -66,7 +68,7 @@ struct KFPlan {
 
 
 // One parameter value as read from Premiere (see KaptainFilmPremiere.mm). type: 0 missing, 1 number (bool / float), 2 point (x, y, normalised 0..1), 3 integer (num = value, raw = the same bits; colours arrive this way)
-struct KFPremValue { int type; double num; double x, y; unsigned long long raw; };
+struct KFPremValue { int type; double num; double x, y; unsigned long long raw; bool wideInteger; };
 
 // Premiere bridge (implemented in KaptainFilm.cpp, which knows the parameter list). `v` = the effect's parameters in Premiere order
 // (input frame excluded), `count` of them. Fills everything kf_gpu_exec needs. Returns false when this frame must not be done by the
@@ -83,4 +85,4 @@ unsigned kf_gpu_data_groups(void* data);                  // KF_GRP_* bits
 // src / dst: the host's pixel buffers (float4 B,G,R,A premultiplied, or half4 when `half_pixels`), pitches in pixels. src may equal dst.
 // returns 0 = ok, 1 = out of memory, 2 = failed
 int kf_gpu_exec(void* data, void* mtl_device, void* mtl_queue, void* src, void* dst, KFGpuFrameParams params,
-                const std::vector<KFGpuPass>& passes, const KFPlan* plan, int half_pixels);
+                const std::vector<KFGpuPass>& passes, const KFPlan* plan, int half_pixels, bool hostQueue = false);

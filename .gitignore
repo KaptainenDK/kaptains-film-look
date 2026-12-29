@@ -1,9 +1,10 @@
-# Adobe SDKs are not part of this repository (download them from Adobe)
-Adobe SDK/
-# build output
-Plugin/AE/build/
-Kode/core/kf_cli
-Release/
-results/
-__pycache__/
+Local/
 .DS_Store
+**/__pycache__/
+Kode/core/kf_cli
+*.plugin/
+*.pkg
+*.zip
+*.mov
+*.prproj
+*.aep
