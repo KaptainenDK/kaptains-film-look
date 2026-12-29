@@ -84,4 +84,9 @@ bash Plugin/AE/make_pkg.sh "/absolute/path/KaptainsFilmLook04.plugin" "/absolute
 
 Use the paths printed by the two builds. Packaging expects a fresh output directory under Local/Release. The source includes the compatibility renderer. Adobe SDKs are separate. See [LICENSE](LICENSE) and [LICENSE-EXCEPTION](LICENSE-EXCEPTION).
 
-Created by [Henrik Jonas Kaptain](https://kaptainen.dk).
+## Development
+
+Created and directed by [Henrik Jonas Kaptain](https://kaptainen.dk).
+
+- **Version 0.1** — Developed with assistance from Anthropic Claude.
+- **Version 0.4** — Developed with assistance from OpenAI Codex.
