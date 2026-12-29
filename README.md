@@ -89,4 +89,4 @@ Use the paths printed by the two builds. Packaging expects a fresh output direct
 Created and directed by [Henrik Jonas Kaptain](https://kaptainen.dk).
 
 - **Version 0.1** — Developed with assistance from Anthropic Claude.
-- **Version 0.4** — Developed with assistance from OpenAI Codex.
+- **Version 0.4** — Developed with assistance from [OpenAI Codex](https://github.com/codex).
