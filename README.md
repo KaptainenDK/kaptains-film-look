@@ -1,6 +1,6 @@
 # Kaptains Film Look 0.4
 
-A free, open-source plug-in for **Premiere Pro and After Effects on Apple silicon**. Start with one of ten film looks, then adjust the lens, colour and grain independently.
+A free, open-source plug-in for **Premiere Pro and After Effects on Apple silicon**. Keep a face sharp while the lights around it swirl. Start with one of ten editable looks, move the focus point and fine-tune colour and grain.
 
 ![Portrait Swirl on a market portrait, original on the left and the rendered result on the right](media/Portrait.png)
 
