@@ -10,7 +10,9 @@ Shape the light around a face, soften the roll-off in bright skies and choose ho
 
 ## Try it
 
-Download **KFL-04.mp4** for a 1 minute 48 second comparison. Extract **KFL-04-PNG.zip** and open **index.html** for a draggable comparison across five subjects. Open the lossless images at 100% to judge the grain.
+Download **KFL-04.mp4** for a 1 minute 48 second comparison. Extract **KFL-04-PNG.zip** and open **index.html** for a draggable comparison across five subjects. Choose from 48 treatments per subject, including all seven Lens Blur modes, lens profiles, anamorphic settings, film responses and grain controls. Compare any two choices in a group at 100%.
+
+[Compare all 35 grain crops](https://github.com/KaptainenDK/kaptains-film-look/blob/main/media/Film-Grain.png). Super 8 shows the complete preset. The other six examples isolate grain. The expanded gallery contains 245 lossless PNGs. The plug-in remains at build 33.
 
 ## Install or upgrade
 

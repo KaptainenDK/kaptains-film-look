@@ -1,0 +1,293 @@
+{
+  "build": 33,
+  "scenes": {
+    "portrait": "Market portrait",
+    "ferry": "Harbour portrait",
+    "car": "Neon street",
+    "sea": "Summer daylight",
+    "jazz": "Stage light"
+  },
+  "groups": [
+    {
+      "title": "Film Looks",
+      "options": [
+        {
+          "label": "Signature",
+          "file": "0-0.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Soft Portrait",
+          "file": "0-1.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Neon Nights",
+          "file": "0-2.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "16mm Diary",
+          "file": "0-3.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Diffusion",
+          "file": "0-4.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Fine Grain",
+          "file": "0-5.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Classic 18",
+          "file": "0-6.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Clean Cinema",
+          "file": "0-7.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Vintage Glass",
+          "file": "0-8.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        },
+        {
+          "label": "Super 8",
+          "file": "0-9.png",
+          "tip": "Default preset. All effects in the look are active as supplied."
+        }
+      ]
+    },
+    {
+      "title": "Lens Blur",
+      "options": [
+        {
+          "label": "Round Bokeh",
+          "file": "1-0.png",
+          "tip": "Round highlights. Blur 2.2% • Start 22% • Full 58% • Fixed centre at 50%, 36%."
+        },
+        {
+          "label": "Swirl Bokeh",
+          "file": "1-1.png",
+          "tip": "Oval highlights curve around the focus point. Blur 2.2% • Start 22% • Full 58% • Fixed centre at 50%, 36%."
+        },
+        {
+          "label": "Portrait Swirl",
+          "file": "1-2.png",
+          "tip": "A taller focus area protects the face and collar. Blur 2.2% • Start 22% • Full 58% • Fixed centre at 50%, 36%."
+        },
+        {
+          "label": "Soft",
+          "file": "1-3.png",
+          "tip": "Soften fine detail. Blur 2.2% • Start 22% • Full 58% • Fixed centre at 50%, 36%."
+        },
+        {
+          "label": "Radial",
+          "file": "1-4.png",
+          "tip": "Streaks radiate from the focus point. Blur 2.2% • Start 22% • Full 58% • Fixed centre at 50%, 36%."
+        },
+        {
+          "label": "Swirl",
+          "file": "1-5.png",
+          "tip": "Detail follows an arc around the centre. Blur 2.2% • Start 22% • Full 58% • Fixed centre at 50%, 36%."
+        },
+        {
+          "label": "Directional",
+          "file": "1-6.png",
+          "tip": "Blur runs along a fixed angle. Blur 2.2% • Start 22% • Full 58% • Fixed centre at 50%, 36%."
+        }
+      ]
+    },
+    {
+      "title": "Film Grain",
+      "options": [
+        {
+          "label": "35 mm",
+          "file": "2-4.png",
+          "tip": "35 mm • Size 1.05 HD px • Strength 40% • 0% colour Size and strength are slider values before format scaling."
+        },
+        {
+          "label": "16 mm",
+          "file": "2-5.png",
+          "tip": "16 mm • Size 1.05 HD px • Strength 40% • 0% colour Size and strength are slider values before format scaling."
+        },
+        {
+          "label": "8 mm",
+          "file": "2-0.png",
+          "tip": "8 mm default • Size 1.65 HD px • Strength 77% • 0% colour Size and strength are slider values before format scaling."
+        },
+        {
+          "label": "8 mm Large",
+          "file": "2-1.png",
+          "tip": "8 mm • Size 2.89 HD px • Strength 77% • 0% colour Size and strength are slider values before format scaling."
+        },
+        {
+          "label": "8 mm Colour",
+          "file": "2-2.png",
+          "tip": "8 mm • Size 2.89 HD px • Strength 77% • 21% colour Size and strength are slider values before format scaling."
+        },
+        {
+          "label": "Super 8",
+          "file": "2-3.png",
+          "tip": "Full Super 8 preset including lens and light effects • Size 1.65 HD px • 0% grain colour"
+        },
+        {
+          "label": "8 mm Coarse",
+          "file": "2-6.png",
+          "tip": "8 mm (coarse) • Earlier format scaling • Size 1.65 HD px • Strength 77% • 0% colour Size and strength are slider values before format scaling."
+        }
+      ]
+    },
+    {
+      "title": "Individual Effects",
+      "options": [
+        {
+          "label": "Lens Distortion",
+          "file": "3-0.png",
+          "tip": "Watch the straight edges bend."
+        },
+        {
+          "label": "Chromatic Aberration",
+          "file": "3-1.png",
+          "tip": "Look for colour fringes at the edges."
+        },
+        {
+          "label": "Lens Blur",
+          "file": "3-2.png",
+          "tip": "The Soft setting gently blurs fine detail."
+        },
+        {
+          "label": "Vignette",
+          "file": "3-3.png",
+          "tip": "The corners become darker."
+        },
+        {
+          "label": "Bloom",
+          "file": "3-4.png",
+          "tip": "Bright areas spread light into nearby shadows."
+        },
+        {
+          "label": "Halation",
+          "file": "3-5.png",
+          "tip": "A warm fringe forms around bright edges."
+        },
+        {
+          "label": "Film Response",
+          "file": "3-6.png",
+          "tip": "Warm Print changes colour and contrast."
+        },
+        {
+          "label": "Film Grain",
+          "file": "3-7.png",
+          "tip": "Look at skin, sky and shadow detail."
+        }
+      ]
+    },
+    {
+      "title": "Lens Profiles",
+      "options": [
+        {
+          "label": "Modern Prime",
+          "file": "4-0.png",
+          "tip": "Subtle edge shading and fringing."
+        },
+        {
+          "label": "Vintage Prime",
+          "file": "4-1.png",
+          "tip": "Soft edges, colour fringing and light falloff."
+        },
+        {
+          "label": "Wide Retro",
+          "file": "4-2.png",
+          "tip": "Stronger distortion near the edges."
+        },
+        {
+          "label": "Soft Portrait",
+          "file": "4-3.png",
+          "tip": "Gentle softness around the subject."
+        }
+      ]
+    },
+    {
+      "title": "Anamorphic",
+      "options": [
+        {
+          "label": "1.33x",
+          "file": "5-0.png",
+          "tip": "Watch the highlights stretch. The frame dimensions stay the same."
+        },
+        {
+          "label": "1.5x",
+          "file": "5-1.png",
+          "tip": "Watch the highlights stretch. The frame dimensions stay the same."
+        },
+        {
+          "label": "2x",
+          "file": "5-2.png",
+          "tip": "Watch the highlights stretch. The frame dimensions stay the same."
+        }
+      ]
+    },
+    {
+      "title": "Film Response",
+      "options": [
+        {
+          "label": "Neutral",
+          "file": "6-0.png",
+          "tip": "Neutral is the ungraded reference."
+        },
+        {
+          "label": "Daylight 50",
+          "file": "6-1.png",
+          "tip": "Warm daylight tones and soft highlights."
+        },
+        {
+          "label": "Tungsten 500",
+          "file": "6-2.png",
+          "tip": "A cooler response with deeper shadows."
+        },
+        {
+          "label": "Warm Print",
+          "file": "6-3.png",
+          "tip": "Warm midtones and softer blacks."
+        },
+        {
+          "label": "Silver B&W",
+          "file": "6-4.png",
+          "tip": "A monochrome response with added contrast."
+        }
+      ]
+    },
+    {
+      "title": "Grain Controls",
+      "options": [
+        {
+          "label": "12%",
+          "file": "7-0.png",
+          "tip": "8 mm • 1.65 HD px • 0% colour • Only strength changes between the three percentage samples."
+        },
+        {
+          "label": "30%",
+          "file": "7-1.png",
+          "tip": "8 mm • 1.65 HD px • 0% colour • Only strength changes between the three percentage samples."
+        },
+        {
+          "label": "65%",
+          "file": "7-2.png",
+          "tip": "8 mm • 1.65 HD px • 0% colour • Only strength changes between the three percentage samples."
+        },
+        {
+          "label": "Classic 0.3",
+          "file": "7-3.png",
+          "tip": "Earlier grain algorithm • Size 1.65 HD px • Strength 77% • 0% colour"
+        }
+      ]
+    }
+  ],
+  "source": "source.png"
+}

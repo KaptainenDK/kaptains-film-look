@@ -20,11 +20,21 @@ In Advanced, choose a Lens Blur type and place Zone Centre over the eyes. Try Bl
 
 ![The 8 mm default, larger monochrome grain and larger coloured grain at native resolution](media/Grain.png)
 
-## Compare the ten looks
+### Compare grain on five subjects
+
+[Open all 35 crops at full size](media/Film-Grain.png). Each row shows the same detail across seven treatments. **Super 8** applies the full look, including lens and colour changes. The other six examples isolate grain.
+
+![35 mm, 16 mm, 8 mm, Large, Colour, Super 8 and Coarse on five subjects](media/Film-Grain.png)
+
+## Explore the gallery
 
 [Ten looks on one portrait](media/Looks.png) · [Neon street](media/Neon.png) · [Summer daylight](media/Daylight.png) · [Stage lights](media/Stage.png) · [Original harbour portrait](media/before.png)
 
-Extract **KFL-04-PNG.zip** and open **index.html**. Pick a subject, then drag the divider to compare the original with a look or an individual effect. Open a PNG at 100% to judge grain. Five AI-generated stills provide the source images. The plug-in rendered the looks, lens effects and animated grain. [See the film chapters](VIDEO.md).
+Extract **KFL-04-PNG.zip** and open **index.html**. Each subject has 48 choices across eight groups. Pick the original or another treatment in the same group as your reference, then drag the divider. Use the 100% view to judge grain.
+
+Explore ten Film Looks, seven Lens Blur modes, seven Film Grain examples, eight Individual Effects, four Lens Profiles, three Anamorphic settings, five Film Response options and four Grain Controls examples. The [gallery data](media/gallery.json) lists the settings and filenames for all 245 PNGs.
+
+Five AI-generated stills provide the source images. The plug-in rendered the looks, lens effects and animated grain. [See the film chapters](VIDEO.md).
 
 ## Install or upgrade from 0.1
 
