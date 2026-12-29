@@ -4,7 +4,9 @@ A free, open-source plug-in for **Premiere Pro and After Effects on Apple silico
 
 ![Portrait Swirl on a market portrait, original on the left and the rendered result on the right](media/Portrait.png)
 
-[Download for Mac](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KaptainsFilmLook-0.4.0-mac-arm64.zip) · [Watch the 1 min 48 sec film](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04.mp4) · [Download the interactive gallery](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04-PNG.zip) · [Changes since 0.1](CHANGELOG.md)
+[Download for Mac](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KaptainsFilmLook-0.4.0-mac-arm64.zip) · [Download the film (1:39, 261 MB)](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04.mp4) · [Download the interactive gallery](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04-PNG.zip) · [Changes since 0.1](CHANGELOG.md)
+
+The [product film](VIDEO.md) opens with three ways to shape the lights around a face. See all ten looks at **00:18**, compare five Film Response profiles at **00:48** or jump to **01:16.8** for film grain.
 
 ## Shape the light around your subject
 

@@ -1,20 +1,22 @@
-# Kaptains Film Look 0.4 | Ten looks, three bokeh modes and film grain
+# Kaptains Film Look 0.4 • Product film
 
-Watch the lights at the edge of the market portrait. Round Bokeh keeps them circular, Swirl Bokeh stretches them along a curve and Portrait Swirl keeps more of the collar in focus. The last chapter compares the new 8 mm default with larger coloured grain.
+[Download the film (1:39, 261 MB)](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04.mp4) · [Download the lossless gallery](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04-PNG.zip)
 
-| Start | Chapter |
-| --- | --- |
-| 00:00 | Kaptains Film Look 0.4 |
-| 00:03 | Signature, Soft Portrait, Neon Nights, 16mm Diary and Diffusion |
-| 00:20 | Fine Grain, Classic 18, Clean Cinema, Vintage Glass and Super 8 |
-| 00:37 | Lens Distortion, Chromatic Aberration, Lens Blur and Vignette |
-| 00:51 | Bloom, Halation, Film Response and Film Grain |
-| 01:06 | Round Bokeh |
-| 01:10 | Swirl Bokeh |
-| 01:15 | Portrait Swirl |
-| 01:19 | Vintage Prime and 2× anamorphic |
-| 01:26 | Grain strength at 12%, 30% and 65% |
-| 01:33 | 16 mm, 8 mm, larger coloured grain and the full Super 8 look |
-| 01:45 | Credits |
+Watch the string lights beside the face. Portrait Swirl keeps the face and collar in focus. Swirl Bokeh curves the outer lights around the focus point. Round Bokeh turns them into discs. All three shots use the same portrait so you can see exactly what changes.
 
-Five AI-generated stills were used for this demonstration. Kaptains Film Look 0.4 build 33 rendered all ten presets at their defaults. The separate effects use settings chosen for visibility. The three bokeh demonstrations increase Blur from 0% to 2.2% with the same focus point. The film is silent, 1920 × 1080 at 25 fps. Use the lossless PNG gallery to inspect individual grains.
+| Start | Chapter | What to look for |
+| --- | --- | --- |
+| 00:00.0 | Portrait Swirl | The face stays sharp as the background softens. |
+| 00:04.4 | Swirl Bokeh | Highlights stretch into ovals near the edges. |
+| 00:08.0 | Round Bokeh | Compare the shape of the same lights. |
+| 00:11.6 | Lens controls | Vintage Prime softens the corners. The 2× anamorphic setting stretches the highlights. |
+| 00:18.4 | Ten editable looks | Signature, Soft Portrait, Neon Nights, 16mm Diary, Diffusion, Fine Grain, Classic 18, Clean Cinema, Vintage Glass and Super 8. |
+| 00:48.4 | Film Response | Compare Neutral, Daylight 50, Tungsten 500, Warm Print and Silver B&W on the harbour portrait. |
+| 01:01.8 | Individual effects | Halation, Bloom, Lens Distortion, Chromatic Aberration and Vignette. |
+| 01:16.8 | Film grain | Compare 35 mm, 16 mm and 8 mm with larger coloured grain and 8 mm Coarse. |
+| 01:28.8 | Grain strength | Watch the sky and skin at 12%, 30% and 65% with the same 8 mm grain size. |
+| 01:34.8 | Download | Supported apps, platform and project address. |
+
+Build 33 rendered the effects on five AI-generated stills. The ten looks use their default settings. The individual examples make each control easy to see. The focus zone is positioned manually.
+
+The film is silent, 1920 × 1080 at 25 fps. For fine grain comparisons, open the PNG gallery at 100%.

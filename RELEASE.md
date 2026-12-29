@@ -2,15 +2,19 @@
 
 Shape the light around a face, soften the roll-off in bright skies and choose how much texture to keep in the shadows. This free, open-source plug-in for Premiere Pro and After Effects on Apple silicon takes you directly from 0.1 to 0.4.
 
-- **Ten editable looks** range from Clean Cinema to Super 8. Mix the result with your original or adjust each effect separately.
 - **Three new Lens Blur modes** let you choose round highlights, an edge swirl or a taller portrait focus zone. Position the focus point manually and animate it when your subject moves.
-- **8 mm and Super 8** now start with 1.65 HD-pixel monochrome grain. Increase Size and Colour for a bolder texture. Adjust shadows, midtones and highlights separately.
+- **Ten editable looks** range from Clean Cinema to Super 8. Mix the result with your original or adjust each effect separately.
 - **Film Response** shapes highlights, shadows, colour and contrast before grain. Lens profiles, anamorphic controls, bloom and halation give you more control over the light.
+- **8 mm and Super 8** now start with 1.65 HD-pixel monochrome grain. Increase Size and Colour for a bolder texture. Adjust shadows, midtones and highlights separately.
 - **Metal acceleration** reduces the work needed for strongly blurred areas while retaining fine detail near focus.
 
 ## Try it
 
-Download **KFL-04.mp4** for a 1 minute 48 second comparison. Extract **KFL-04-PNG.zip** and open **index.html** for a draggable comparison across five subjects. Choose from 48 treatments per subject, including all seven Lens Blur modes, lens profiles, anamorphic settings, film responses and grain controls. Compare any two choices in a group at 100%.
+[Download the product film (1:39, 261 MB)](https://github.com/KaptainenDK/kaptains-film-look/releases/download/v0.4.0/KFL-04.mp4) · [Film chapters](https://github.com/KaptainenDK/kaptains-film-look/blob/main/VIDEO.md)
+
+Watch Portrait Swirl, Swirl Bokeh and Round Bokeh on the same face in the first 12 seconds. Then explore Vintage Prime, 2× anamorphic highlights, ten editable looks, five Film Response profiles and individual effects. The final comparison shows how grain size, colour and strength change the texture of a shot.
+
+Extract **KFL-04-PNG.zip** and open **index.html** for a draggable comparison across five subjects. Choose from 48 treatments per subject, including all seven Lens Blur modes, lens profiles, anamorphic settings, film responses and grain controls. Compare any two choices in a group at 100%.
 
 [Compare all 35 grain crops](https://github.com/KaptainenDK/kaptains-film-look/blob/main/media/Film-Grain.png). Super 8 shows the complete preset. The other six examples isolate grain. The expanded gallery contains 245 lossless PNGs. The plug-in remains at build 33.
 
